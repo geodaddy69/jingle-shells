@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: jingle-shells
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jingle Shells — SFX audition</title>
+<style>
+body{background:#0c1130;color:#e8f0ff;font:13px/1.5 "Courier New",monospace;padding:18px}
+h1{font-size:15px;letter-spacing:1px} p{color:#9fb0d0;max-width:760px}
+button{font:12px "Courier New",monospace;margin:3px;padding:6px 9px;background:#1a2450;color:#e8f0ff;border:1px solid #3d5580;cursor:pointer}
+button:hover{background:#28356b} #out{font-size:12px;color:#8fe0c0;white-space:pre}
+</style>
+</head>
+<body>
+<h1>JINGLE SHELLS — SFX AUDITION</h1>
+<p>All sounds are synthesised live in the browser; the only file is /menu.mp3. Click a button (that click also unlocks audio).</p>
+<div id="btns"></div>
+<div><button data-a="song">MENU SONG ▶</button><button data-a="stop">STOP SONG ■</button><button data-a="mode">TOGGLE MUTE (M)</button></div>
+<div><button data-a="render">RENDER ALL (peak / rms / tail)</button></div>
+<pre id="out"></pre>
+<script src="audio.js"></script>
+<script>
+const B = [['kit','KIT-UP'],['rifle','RIFLE'],['pistol','PISTOL'],['shots','PISTOL x3'],['shotgun','SHOTGUN'],
+['mortar','MORTAR'],['grenade','GRENADE'],['boomSmall','BOOM small'],['boomBig','BOOM big'],['crater','CRATER'],
+['hit','HIT'],['dmg','DMG'],['jump','JUMP'],['punch','PUNCH'],['splash','SPLASH'],['heal','HEAL'],
+['bells','BELLS'],['tp','TELEPORT'],['turn','TURN'],['drop','DROP'],['ping','PING'],['die','DIE'],
+['scream','YELL aaah'],['fall','YELL whoaa'],['yipe','YELL yipe'],['oof','YELL oof']];
+const A = window.AudioMod;
+const box = document.getElementById('btns');
+B.forEach(([k, label]) => {
+  const b = document.createElement('button'); b.textContent = label; b.dataset.a = k;
+  box.appendChild(b);
+});
+document.body.addEventListener('click', e => {
+  const a = e.target.dataset && e.target.dataset.a; if (!a) return;
+  if (a === 'song') return A.startMenuSong();
+  if (a === 'stop') return A.stopSong();
+  if (a === 'mode') { A.cycle(); e.target.textContent = 'MODE: ' + ['♪ ON', '♪ SFX ONLY', '♪ MUTED'][A.getMode()]; return; }
+  if (a === 'shots') { A.sfx.shot('pistol'); setTimeout(() => A.sfx.shot('pistol'), 140); setTimeout(() => A.sfx.shot('pistol'), 280); return; }
+  if (a === 'render') return renderAll();
+  if (a === 'boomSmall') return A.sfx.boom(38);
+  if (a === 'boomBig') return A.sfx.boom(50);
+  if (a === 'scream' || a === 'fall' || a === 'yipe' || a === 'oof') return A.sfx.yell(a);
+  if (A.sfx[a]) return A.sfx[a]();
+  return A.sfx.shot(a);
+});
+function renderAll() {
+  const out = document.getElementById('out'); out.textContent = 'rendering…';
+  const names = ['kit','rifle','pistol','shotgun','mortar','grenade','boomSmall','boomBig','crater','hit','dmg','jump','punch','splash','heal','bells','tp','turn','drop','ping','die','yell_scream','yell_fall','yell_yipe','yell_oof'];
+  let head = 'effect'.padEnd(12) + 'peak'.padStart(7) + 'rms'.padStart(9) + 'tail(s)'.padStart(9) + '\n';
+  Promise.all(names.map(n => A.renderEffect(n, n === 'kit' ? 3 : 2.5))).then(rs => {
+    out.textContent = head + rs.map(r => r.name.padEnd(12) + r.peak.toFixed(3).padStart(7) + r.rms.toFixed(4).padStart(9) + r.tail.toFixed(2).padStart(9)).join('\n');
+    window.__render = rs;
+  }).catch(e => out.textContent = 'render failed: ' + e.message);
+}
+window.__renderAll = renderAll;
+</script>
+</body>
+</html>

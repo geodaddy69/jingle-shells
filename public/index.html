@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jingle Shells</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="cv" width="1600" height="900"></canvas>
+
+<div id="hud" class="hidden">
+  <div id="topbar">
+    <div id="turnInfo"></div>
+    <div id="timer">30</div>
+    <div id="walkBox"><span>WALK</span><div id="walkBar"><i id="walkFill"></i></div></div>
+    <div id="windBox"><span>WIND</span><div id="windBar"><i id="windFill"></i></div><b id="windTxt">0</b></div>
+  </div>
+  <div id="banner"></div>
+  <div id="specTag" class="hidden">SPECTATING</div>
+  <div id="sdWarn" class="hidden">SUDDEN DEATH · WATER RISING</div>
+  <button id="muteBtn" title="M">♪ ON</button>
+  <button id="btnLeaveGame" title="Leave match">LEAVE</button>
+  <div id="squads"></div>
+  <div id="pick"></div>
+  <div id="power"><i id="powFill"></i></div>
+  <div id="targetHint">CLICK THE MAP TO TARGET</div>
+  <div id="weapons"></div>
+  <div id="help" class="hidden">A/D MOVE (LIMITED PER TURN) · W HOP · BACKSPACE BACKFLIP · ↑/↓ AIM (SHIFT = FINE)<br>SPACE FIRE (HOLD = CHARGE) · 1-0 WEAPONS · T DOCTRINE TOOL<br>Q/E CHOOSE ELF (BEFORE YOU ACT) · TAB/Z OVERVIEW · C LOOK<br>+/− ZOOM · F1-F4 TAUNTS · M SOUND</div>
+  <div id="helpHint">H: HELP</div>
+</div>
+
+<div id="cover">
+  <div class="bg"></div>
+  <img src="cover.jpg" alt="Jingle Shells">
+  <div class="cta"><button id="btnEnter">ENLIST</button><small>CLICK OR PRESS ENTER</small></div>
+</div>
+
+<div id="lobby" class="panel menu hidden">
+  <header class="mast">
+    <img class="logo" src="logo.jpg" alt="Jingle Shells">
+    <div class="tag"><b>CIVIL WAR IN THE NORTH POLE</b><span id="tagline"></span></div>
+    <button id="btnIntel" class="mini">INTEL</button>
+  </header>
+
+  <div id="entry">
+    <div class="cols">
+      <section class="col">
+        <h3>ENLISTMENT</h3>
+        <label>Codename <input id="name" maxlength="14" placeholder="Enter name" autocomplete="off"></label>
+        <div class="lbl">Colours</div>
+        <div class="swatches" id="colors"></div>
+        <div class="lbl">Allegiance</div>
+        <div class="alleg" id="allegiance"></div>
+        <div class="units">
+          <div class="unit"><div class="frame"><img class="pvGen" alt=""></div><span class="plaque">General</span></div>
+          <div class="unit"><div class="frame"><img class="pvPvt" alt=""></div><span class="plaque">Private</span></div>
+        </div>
+      </section>
+      <section class="col">
+        <h3>DOCTRINE</h3>
+        <div id="doctrines"></div>
+      </section>
+      <section class="col">
+        <h3>THEATRE</h3>
+        <div id="maps" class="maps"></div>
+      </section>
+    </div>
+    <div class="foot">
+      <button id="btnCreate">Open war room</button>
+      <span class="or">or</span>
+      <input id="code" maxlength="4" placeholder="CODE" autocomplete="off">
+      <button id="btnJoin" class="alt">Join</button>
+    </div>
+  </div>
+
+  <div id="room" class="hidden">
+    <div class="cols">
+      <section class="col">
+        <h3>WAR ROOM <span id="roomCode"></span></h3>
+        <div class="lbl">Roster</div>
+        <div id="plist"></div>
+        <div class="lbl">Colours</div>
+        <div class="swatches" id="lobbyColors"></div>
+        <div class="lbl">Allegiance</div>
+        <div class="alleg" id="lobbyAllegiance"></div>
+        <div class="units">
+          <div class="unit"><div class="frame"><img class="pvGen" alt=""></div><span class="plaque">General</span></div>
+          <div class="unit"><div class="frame"><img class="pvPvt" alt=""></div><span class="plaque">Private</span></div>
+        </div>
+      </section>
+      <section class="col">
+        <h3>DOCTRINE</h3>
+        <div id="lobbyDoctrines"></div>
+      </section>
+      <section class="col">
+        <h3>THEATRE</h3>
+        <div id="lobbyMaps" class="maps"></div>
+        <p class="sub" id="mapNote"></p>
+      </section>
+    </div>
+    <div class="foot">
+      <button id="btnStart">Start game</button>
+      <button id="btnLeaveRoom" class="alt">Leave</button>
+      <p id="waitMsg" class="sub"></p>
+    </div>
+  </div>
+  <p id="err"></p>
+</div>
+
+<div id="brief" class="hidden">
+  <div class="bf-sheet" role="dialog" aria-modal="true" aria-label="Situation report No. 1224">
+    <div class="bf-tape"></div>
+    <div class="bf-clip"></div>
+    <div class="bf-eyes">EYES ONLY</div>
+    <div class="bf-stamp">TOP SECRET</div>
+    <div class="bf-head">
+      <div class="t">POLAR INTELLIGENCE DIRECTORATE - SITUATION REPORT No. 1224.</div>
+      <div class="meta">TO: Field Commander. FROM: Director, P.I.D. RE: The War in the North.</div>
+    </div>
+    <div class="bf-body">
+      <p><b>1. SITUATION</b> - Civil war has erupted at the North Pole. Several Generals of the North Pole Armed Forces have broken ranks and declared the NORTHERN ELVEN REPUBLIC, seizing the Candy Cane Ridge arsenal and most of the mortars. They are backed by the United Socialist Gnomian Republiks, who supply artillery and long speeches, and by <span class="rd">the Grinch</span>, who supplies nothing but is believed to be enjoying himself.</p>
+      <p><b>2. LOYALIST FORCES</b> - The PRINCIPALITY OF THE NORTH POLE, a hereditary monarchy under <span class="rd">Prince Santa Claus</span>, holds the Workshop and the sleigh fleet. His Highness has taken the field in person and has suspended the Naughty-or-Nice list. Everyone is now on the list.</p>
+      <p><b>3. STATE OF BATTLE</b> - Deliveries are cancelled. The reindeer have been requisitioned. Fighting is concentrated on the frozen lake, in the workshop caves and through the candy forest. Casualties are heavy, morale is festive. Prisoners are not being taken: the water is -40 degrees and handles it.</p>
+      <p><b>4. YOUR ORDERS</b> - Choose a side and a doctrine. Command a squad of three. One elf acts per turn: move, aim, fire (Q/E picks who). Your peaked-cap Field Officer calls the Sleigh Airstrike - lose him, lose the strike. Drowning is fatal, and after a few rounds the water rises. Last squad standing wins the North Pole. (Press H in battle for the full controls.)</p>
+    </div>
+    <p class="bf-foot">This document will self-destruct. It will not. We have run out of fuses.</p>
+    <button id="btnAck">ACKNOWLEDGED - ENLIST</button>
+  </div>
+</div>
+
+<div id="conn" class="hidden">CONNECTION LOST · RECONNECTING…</div>
+
+<div id="over" class="panel hidden">
+  <h1 id="overTitle"></h1>
+  <p id="overSub"></p>
+  <div class="units"><div class="unit"><div class="frame"><img class="pvGen" alt=""></div></div></div>
+  <div id="overBtns">
+    <button id="btnAgain">REMATCH</button>
+    <button id="btnOverLeave" class="alt">LEAVE</button>
+  </div>
+  <p id="overWait" class="sub hidden">Waiting for the host to start a rematch...</p>
+</div>
+
+<script src="sprites.js"></script>
+<script src="audio.js"></script>
+<script src="game.js"></script>
+</body>
+</html>
