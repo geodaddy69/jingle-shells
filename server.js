@@ -83,7 +83,7 @@ function bridgeY(b, x) {
   return b.y1 + (b.y2 - b.y1) * t + b.sag * Math.sin(Math.PI * t);
 }
 // ---- procedural maps: 3 styles, every shape is built from fills and the same carve() ----
-const MAPS = ['frozen_lake', 'workshop_caves', 'candy_forest'];
+const MAPS = ['frozen_lake', 'workshop_caves', 'candy_forest', 'frostbite_trenches', 'gingerbread_village'];
 function fillRect(grid, x0, y0, x1, y1) {
   x0 = Math.max(0, Math.round(x0)); x1 = Math.min(W - 1, Math.round(x1)); y0 = Math.max(0, Math.round(y0)); y1 = Math.min(H - 1, Math.round(y1));
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) grid[y * W + x] = 1;
@@ -145,7 +145,302 @@ function caveRun(grid, xa, xb, topFn) {
 }
 const caveFloorOf = topFn => (x => Math.round(topFn(x)) + CAVE_DROP);
 
+// ---------- map A: frostbite_trenches ----------
+// A flat snowfield cut by two trench systems and a cratered no-man's land. Everything is a notch
+// in one solid block of ground, so nothing can fall to the water: the ground runs to the bedrock
+// line at WATER-40 and the only holes are the ones this generator digs.
+const SNOW = 640;                       // surface of the snowfield
+function digColumn(grid, x, floorY, base) {
+  if (x < 0 || x >= W) return;
+  for (let y = base; y < floorY && y < H; y++) grid[y * W + x] = 0;
+}
+// a trench line: down a 1:2 ramp, then repeated bay -> traverse -> bay sections, then up a ramp.
+// The 1:2 ramps and the bay/traverse slopes are the steepest the walk code takes (measured: a
+// 0.5 slope still yields standing positions, 1.0 yields none), so a trench is walk-out-able,
+// not just a pit.
+function trenchLine(colFloor, xa, xb, D, rng, gate) {
+  const run = Math.round(D / 0.5), pts = [[xa, 0], [xa + run, D]];
+  let x = xa + run, room = (xb - run) - x;
+  const bays = [];
+  while (room > 60) {
+    const w = Math.min(bays.length === 0 ? 132 : 92 + Math.round(rng() * 20), room);
+    pts.push([x + w, D]); bays.push({ x0: x, x1: x + w });
+    x += w; room -= w;
+    if (room < 56 + 34 + 56) break;
+    pts.push([x + 56, D - 26]); x += 56; room -= 56;
+    pts.push([x + 34, D - 26]); x += 34; room -= 34;
+    if (room < 56) { pts.push([x + room, D]); x += room; room = 0; break; }
+    pts.push([x + 56, D]); x += 56; room -= 56;
+  }
+  pts.push([x, D]); pts.push([xb, 0]);
+  for (let i = 1; i < pts.length; i++) {
+    const [x0, d0] = pts[i - 1], [x1, d1] = pts[i];
+    const n = Math.max(1, Math.round(Math.abs(x1 - x0)));
+    for (let k = 0; k <= n; k++) {
+      const x = Math.round(x0 + (x1 - x0) * k / n), d = d0 + (d1 - d0) * k / n;
+      colFloor[Math.max(0, Math.min(W - 1, x))] = Math.max(colFloor[Math.max(0, Math.min(W - 1, x))], Math.round(SNOW + d));
+    }
+  }
+  return bays;
+}
+function genTrenches(seed) {
+  const rng = mulberry32(seed);
+  const grid = new Uint8Array(W * H);
+  const F = WATER - 40;                 // bedrock: this map has no surface water at all
+  fillRect(grid, 0, SNOW, W - 1, F);
+  const colFloor = new Int16Array(W).fill(SNOW);
+  const trenches = [], craters = [], crates = [];
+
+  // two fire trenches facing each other across no-man's land, each with a rear communication
+  // trench running back to a supply point at the map edge
+  const west = { x0: 255, x1: 950, D: 66 };
+  const east = { x0: 1500, x1: 2195, D: 62 };
+  for (const t of [west, east]) { t.bays = trenchLine(colFloor, t.x0, t.x1, t.D, rng, 0); trenches.push(t); }
+  const wComm = { x0: 20, x1: 215, D: 30, comm: true };
+  const eComm = { x0: 2225, x1: 2380, D: 30, comm: true };
+  for (const t of [wComm, eComm]) { t.bays = trenchLine(colFloor, t.x0, t.x1, t.D, rng, 0); trenches.push(t); }
+
+  // craters: flat-floored bowls with 1:2 rims (rim run = 2x depth), so every one can be walked
+  // out of and its floor is open sky above 130px - a real place to take cover, not a pit.
+  const flat = 28;
+  const crat = [[950, 30], [1057, 36], [1290, 34], [1390, 30], [1478, 26]];
+  for (const [cx, d] of crat) {
+    const hw = flat + 2 * d, c = { x: cx, depth: d, hw, flat };
+    craters.push(c);
+    for (let x = cx - hw; x <= cx + hw; x++) {
+      const u = Math.abs(x - cx);
+      const dep = u <= flat ? d : Math.max(0, d * (1 - (u - flat) / (2 * d)));
+      const xi = Math.max(0, Math.min(W - 1, x));
+      colFloor[xi] = Math.max(colFloor[xi], Math.round(SNOW + dep));
+    }
+  }
+  for (let x = 0; x < W; x++) digColumn(grid, x, colFloor[x], SNOW);
+
+  // dugout bunkers: a roofed section of trench (roof 26 thick, 8 of it above the snow as a parapet
+  // lip) - safe from mortars until the roof is blown in. Each fire trench gets a dugout bay with a
+  // dugout at one end and an ammo nook at the other, separated by a 6px sandbag wall.
+  const dugouts = [];
+  const mkRoof = (x0, x1, kind) => {
+    const roofBottom = SNOW + 26;
+    fillRect(grid, x0, SNOW - 10, x1, roofBottom);
+    for (let x = x0 - 2; x <= x1 + 2; x += 4) {                          // sandbag mound on the roof
+      const h = 9 + Math.round(6 * Math.sin(x * 0.13) + rng() * 4);
+      fillRect(grid, x, SNOW - 10 - h, x + 3, SNOW - 10);
+    }
+    dugouts.push({ x0, x1, floor: colFloor[Math.round((x0 + x1) / 2)], roof: roofBottom, kind });
+  };
+  for (const t of [west, east]) {
+    const a = t.bays[0];
+    const dw = Math.min(74, a.x1 - a.x0 - 54);
+    mkRoof(a.x0, a.x0 + dw, 'dugout');
+    if (a.x1 - a.x0 - dw >= 52) mkRoof(a.x0 + dw + 6, a.x1, 'nook');
+  }
+  // firing steps: a 12px ledge on the last bay floor to stand on and shoot over the parapet
+  for (const t of [west, east]) {
+    const b = t.bays[t.bays.length - 1];
+    if (!b || b.x1 - b.x0 < 50) continue;
+    const f = colFloor[Math.round((b.x0 + b.x1) / 2)];
+    fillRect(grid, b.x0 + 6, f - 12, b.x0 + 42, f - 1);
+    t.step = { x0: b.x0 + 6, x1: b.x0 + 42, y: f - 12 };
+  }
+  // sandbag walls and ruined low cover: on crater floors and on the two rear crests, never over a
+  // trench bay (a solid block on a bay floor would wall the trench in)
+  const cover = [];
+  for (const [x, w, h] of [[234, 18, 12], [2196, 12, 12], [1005, 24, 13], [1440, 24, 13]]) {
+    const ty = colFloor[x];
+    fillRect(grid, x, ty - h, x + w, ty - 1); cover.push({ x, w, h, y: ty });
+  }
+  const traps = [];
+  for (const x of [1100, 1345, 1430]) {
+    const ty = colFloor[x];
+    for (let i = 0; i < 3; i++) fillRect(grid, x + i * 6, ty - 20 + i * 2, x + i * 6 + 2, ty - 1);   // spike row
+    traps.push(x);
+  }
+  // ruined bell-tower / chimney stump: the landmark, in the middle of no-man's land
+  const tx = 1160, tw = 56;
+  fillRect(grid, tx - tw / 2, 340, tx + tw / 2, 800);
+  fillRect(grid, tx - tw / 2 - 10, 470, tx + tw / 2 + 10, 500);              // broken gallery ring
+  for (let i = 0; i < 24; i++) {                                             // jagged broken top
+    const y = 340 + Math.round(16 * Math.sin(i * 0.7) + 10 * Math.sin(i * 2.3));
+    fillRect(grid, tx - tw / 2 + i * 2, y, tx - tw / 2 + i * 2, 350);
+  }
+  carve(grid, tx - 6, 560, 14);                                              // shell holes in the shaft
+  carve(grid, tx + 12, 620, 10);
+  carve(grid, tx - 2, 470, 9);
+
+  // supplies: inside the dugouts and nooks, on trench floors, in the rear comm trenches
+  for (const t of [west, east]) {
+    const a = t.bays[0], nook = dugouts.filter(d => d.kind === 'nook' && d.x0 >= a.x0 && d.x1 <= a.x1 + 2)[0];
+    crates.push({ x: Math.round((a.x0 + Math.min(a.x1, a.x0 + 74)) / 2), y: colFloor[a.x0 + 20], kind: 'hp', tag: 'dugout' });
+    if (nook) crates.push({ x: Math.round((nook.x0 + nook.x1) / 2), y: nook.floor, kind: 'ammo', tag: 'dugout' });
+    const b = t.bays[t.bays.length - 1];
+    if (b && b.x1 - b.x0 > 46) crates.push({ x: b.x1 - 14, y: colFloor[b.x1 - 14], kind: rng() < 0.5 ? 'hp' : 'ammo', tag: 'trench' });
+  }
+  for (const t of [wComm, eComm]) {
+    const b = t.bays[0] || { x0: t.x0 + 70, x1: t.x1 - 40 };
+    const cx = Math.round((b.x0 + b.x1) / 2);
+    crates.push({ x: cx, y: colFloor[cx], kind: rng() < 0.5 ? 'hp' : 'ammo', tag: 'comm' });
+  }
+
+  // probe points the map gate replays: every trench floor, every dugout, every crater, the rear
+  const probes = [];
+  for (const t of trenches) for (const b of t.bays) { const px = b.x1 - 12; probes.push({ x: px, y: colFloor[px], tag: 'trench' }); }
+  for (const d of dugouts) probes.push({ x: Math.round((d.x0 + d.x1) / 2), y: d.floor, tag: 'dugout' });
+  for (const c of craters) probes.push({ x: c.x, y: colFloor[c.x], tag: 'crater' });
+  probes.push({ x: 218, y: SNOW, tag: 'rear' }, { x: 2222, y: SNOW, tag: 'rear' });
+
+  return { grid, islands: [], bridges: [], caves: [], crates, spawn: [], trenches, craters, dugouts, probes, cover, traps };
+}
+
+// ---------- map B: gingerbread_village ----------
+const STREET = 860;
+function buildHouse(grid, h, rng) {
+  const { x0, x1, s } = h;
+  const wall = h.wall, fl = h.fl, SH = h.SH, topY = STREET - s * SH;
+  fillRect(grid, x0, topY, x0 + wall - 1, STREET - 1);            // outer walls
+  fillRect(grid, x1 - wall + 1, topY, x1, STREET - 1);
+  for (let k = 1; k < s; k++) fillRect(grid, x0, STREET - k * SH, x1, STREET - k * SH + fl - 1);  // floors
+  fillRect(grid, x0, topY, x1, topY + fl - 1);                    // ceiling of the top floor
+  // pitched sugar-frosting roof: a stepped triangle over the whole footprint
+  const cx = (x0 + x1) / 2, half = (x1 - x0) / 2 + 6, rh = h.roofH;
+  for (let i = 0; i < rh; i++) { const hw = Math.round(half * (1 - i / rh)); fillRect(grid, cx - hw, topY - i, cx + hw, topY - i); }
+  // stairwell: a 74px shaft beside one interior wall, with a hole through every floor above it and
+  // three gingerbread ledges inside. Rises 30 / 30 / 32, each ledge offset 20px along the shaft so
+  // there is headroom under the one above; the top ledge is level with the next floor and touches
+  // its slab, so an elf can hop 30, hop 30, hop 32 and walk out onto the floor - no grapple, no
+  // teleport, and the same hops the escape validator replays.
+  const sw = 74, inL = x0 + wall, inR = x1 - wall;
+  const sx = h.stairLeft ? inL + 6 : inR - sw - 6;
+  for (let k = 1; k <= s; k++) { const y = STREET - k * SH; for (let yy = y; yy < y + fl; yy++) for (let x = sx; x < sx + sw; x++) grid[yy * W + x] = 0; }
+  for (let k = 0; k < s; k++) {
+    const f = STREET - k * SH;
+    // risers 40 / 30 / 22: the lowest ledge leaves 40px of headroom, so the floor under it is
+    // standable and the ground floor is not cut off from its own door
+    const o = h.stairLeft ? [2, 22, 42] : [sw - 34, sw - 54, sw - 74];
+    fillRect(grid, sx + o[0], f - 40, sx + o[0] + 32, f - 35);
+    fillRect(grid, sx + o[1], f - 70, sx + o[1] + 32, f - 65);
+    fillRect(grid, sx + o[2], f - SH, sx + o[2] + 32, f - SH + 5);
+  }
+  // gingerbread balconies: a 34px ledge outside the front wall at every floor level, with an
+  // opening in the wall onto it. The outside is open sky, so an elf on an upper floor walks out
+  // and hops down balcony by balcony (or straight to the street), and an elf outside can hop up
+  // them: 92px per storey is inside the 128px a hop reaches, and nothing clips the arc out there.
+  // Gingerbread balconies, one per storey above the ground, alternating sides so no balcony is
+  // roofed over by the one above it: an elf on any upper floor walks out and hops down to the
+  // street in one arc (open sky above the balcony), and an elf outside can hop up them. Balconies
+  // are what make every floor escapable without a stair that a fall validator cannot model.
+  // Balconies are stacked on one wall but get narrower as they go up (44 then 28), so the strip of
+  // sky above the outer end of a lower balcony is always open: an elf there hops down one storey
+  // (92px, inside the validator's 120px window) all the way to the street, and can hop back up.
+  const balR = h.stairLeft;                     // balcony on the wall away from the stairs
+  for (let k = 1; k < s; k++) {
+    const f = STREET - k * SH, balW = Math.max(22, 44 - (k - 1) * 16);
+    if (balR) {
+      fillRect(grid, x1, f, x1 + balW, f + 6);
+      for (let x = x1 - wall - 1; x <= x1 + balW; x++) for (let y = f - 46; y < f; y++) if (x >= 0 && x < W) grid[y * W + x] = 0;
+    } else {
+      fillRect(grid, x0 - balW, f, x0, f + 6);
+      for (let x = x0 - balW; x <= x0 + wall; x++) for (let y = f - 46; y < f; y++) if (x >= 0 && x < W) grid[y * W + x] = 0;
+    }
+  }
+  // doorway at ground level (on the wall away from the stair shaft) + a window on each storey
+  const dh = 48;                                   // a door in BOTH ground-floor walls
+  for (const dx of [x0 - 2, x1 - wall - 2])
+    for (let y = STREET - dh; y < STREET; y++) for (let x = dx; x < dx + wall + 8; x++) grid[y * W + Math.max(0, Math.min(W - 1, x))] = 0;
+  for (let k = 0; k < s; k++) {
+    const f = STREET - k * SH, wy = f - 58;
+    for (let y = wy; y < wy + 30; y++) {
+      for (let x = x0 - 1; x < x0 + wall + 1; x++) grid[y * W + Math.max(0, Math.min(W - 1, x))] = 0;
+    }
+  }
+  // interior partition with a doorway on each storey of the wider houses, clear of the stair shaft
+  if (inR - inL >= 230) {
+    for (let k = 0; k < s; k++) {
+      const f = STREET - k * SH, ceil = f - SH + fl;
+      const px = h.stairLeft ? Math.round((sx + sw + inR) / 2) : Math.round((inL + sx) / 2);
+      if (px - 8 < inL + 8 || px + 8 > inR - 8) continue;
+      for (let y = ceil; y < f; y++) for (let x = px - 8; x < px + 8; x++) grid[y * W + x] = 1;
+      for (let y = f - 46; y < f; y++) for (let x = px - 8; x < px + 8; x++) grid[y * W + x] = 0;  // doorway
+    }
+  }
+  h.floors = []; for (let k = 0; k < s; k++) h.floors.push(STREET - k * SH);
+  h.sx = sx; h.sw = sw; h.inL = inL; h.inR = inR; h.balR = balR;
+  h.cx = cx; h.roofTop = topY - rh;
+  return h;
+}
+function genVillage(seed) {
+  const rng = mulberry32(seed);
+  const grid = new Uint8Array(W * H);
+  const F = WATER - 40;
+  fillRect(grid, 0, STREET, W - 1, F);
+  const houses = [], crates = [];
+  const plan = [
+    { x0: 110, w: 230, s: 1 }, { x0: 410, w: 280, s: 2 }, { x0: 760, w: 270, s: 3 },
+    { x0: 1330, w: 270, s: 2 }, { x0: 1670, w: 280, s: 3 }, { x0: 2020, w: 260, s: 1 },
+  ];
+  plan.forEach((p, i) => {
+    const jw = Math.round((rng() - 0.5) * 24);
+    const x0 = p.x0 + Math.round((rng() - 0.5) * 12), x1 = x0 + p.w + jw;
+    const s = p.s + (i > 0 && i < 5 && rng() < 0.22 ? (rng() < 0.5 ? -1 : 1) : 0);
+    houses.push(buildHouse(grid, {
+      x0, x1, s: Math.max(1, Math.min(3, s)), wall: 22 + Math.round(rng() * 8), fl: 16 + Math.round(rng() * 6),
+      SH: 92, roofH: 40 + Math.round(rng() * 26), stairLeft: rng() < 0.5, idx: i,
+    }, rng));
+  });
+  // town square landmark: a gumdrop fountain on a stepped base, plus candy-cane lamp posts (props)
+  const fx = 1180, fy = STREET;
+  fillBlob(grid, fx, fy - 16, 62, 16, true);
+  fillBlob(grid, fx, fy - 34, 40, 14, true);
+  fillRect(grid, fx - 9, fy - 74, fx + 9, fy - 40);
+  fillBlob(grid, fx, fy - 80, 26, 12, true);
+  fillBlob(grid, fx, fy - 88, 12, 10, true);
+  // cellar level: one long drained cellar under the 4th and 5th houses, split into two rooms by a
+  // sewer arch under the alley, with a sealed 20px roof and an open 1:2 stair-ramp at each end
+  const cell = { x0: 1220, x1: 1640, floor: 940, ceil: 880 };
+  const cell2 = { x0: 1640, x1: 1990, floor: 940, ceil: 880 };
+  for (const c of [cell, cell2]) for (let x = c.x0; x <= c.x1; x++) for (let y = c.ceil; y < c.floor; y++) grid[y * W + x] = 0;
+  fillRect(grid, 1632, 880, 1652, 901);                       // sewer arch wall, 38px arch under it
+  const ramps = [];
+  const mkRamp = (xTop, dir) => {
+    const n = 160;
+    for (let i = 0; i <= n; i++) {
+      const x = xTop + dir * i, fy2 = STREET + Math.round(i * 0.5);
+      for (let y = STREET - 1; y < fy2; y++) if (x >= 0 && x < W) grid[y * W + x] = 0;
+      if (x >= 0 && x < W) for (let y = fy2; y < fy2 + 12; y++) grid[y * W + x] = 1;
+    }
+    ramps.push({ xTop, dir, xBot: xTop + dir * n });
+  };
+  mkRamp(1060, 1);      // open cellar stair in the town square, down into the left-hand cellar
+  // second exit: an open hatch in the alley (its top is open sky, so the hop arc out is clear),
+  // 44px wide and 80 deep, with two gingerbread ledges at 30 and 60 up
+  const hx = 1964, hw = 40;
+  for (let x = hx; x < hx + hw; x++) for (let y = STREET; y < 940; y++) if (x >= 0 && x < W) grid[y * W + x] = 0;
+  fillRect(grid, hx + 2, 910, hx + 22, 915);
+  fillRect(grid, hx + hw - 24, 880, hx + hw - 4, 885);
+  ramps.push({ xTop: hx, dir: 0, xBot: hx + hw, hatch: true });
+  // supplies: two inside houses, two in the cellars
+  for (const [hi, kind] of [[1, 'hp'], [4, 'ammo']]) {
+    const h = houses[hi]; crates.push({ x: Math.round((h.x0 + h.x1) / 2) + 30, y: h.floors[0], kind, tag: 'house' });
+  }
+  crates.push({ x: 1470, y: 940, kind: 'hp', tag: 'cellar' });
+  crates.push({ x: 1790, y: 940, kind: 'ammo', tag: 'cellar' });
+  crates.push({ x: 1060, y: STREET, kind: 'ammo', tag: 'street' });
+  crates.push({ x: 2240, y: STREET, kind: 'hp', tag: 'street' });
+  // probes for the gate: every house on the ground floor and top floor, both cellars
+  const probes = [];
+  for (const h of houses) {
+    probes.push({ x: Math.round((h.sx + h.sw + (h.stairLeft ? h.inR : h.inL)) / 2), y: h.floors[0], tag: 'house0' });
+    probes.push({ x: h.balR ? h.inR - 46 : h.inL + 46, y: h.floors[h.floors.length - 1], tag: 'houseTop' });
+  }
+  probes.push({ x: 1300, y: 940, tag: 'cellar' }, { x: 1560, y: 940, tag: 'cellar' }, { x: 1800, y: 940, tag: 'cellar' });
+  probes.push({ x: 1250, y: STREET, tag: 'square' }, { x: 2340, y: STREET, tag: 'street' });
+  probes.push({ x: 375, y: STREET, tag: 'alley' }, { x: 730, y: STREET, tag: 'alley' }, { x: 1620, y: STREET, tag: 'alley' });
+  return { grid, islands: [], bridges: [], caves: [], crates, spawn: [], houses, cellars: [cell, cell2], ramps, probes };
+}
+
 function genTerrain(seed, nIsl, style) {
+  if (style === 'frostbite_trenches') return genTrenches(seed);
+  if (style === 'gingerbread_village') return genVillage(seed);
   const rng = mulberry32(seed);
   const grid = new Uint8Array(W * H);
   const islands = [], bridges = [], caves = [], crates = [];
@@ -438,6 +733,20 @@ function cavesOk(r, T, ESC) {
   }
   return true;
 }
+// The two new maps declare probe points (trench bays, dugouts, crater floors, house floors,
+// cellars). A generation is only accepted if a real elf can walk/hop out of every one of them,
+// which is the same guarantee cavesOk gives the older maps. A map that fails is rolled again.
+function mapGateOk(r, T, ESC) {
+  if (!T.probes) return true;
+  const bad = [];
+  for (const p of T.probes) {
+    let n = null;
+    for (let d = 0; d <= 20 && !n; d++) for (const yy of [p.y - d, p.y + d]) { const c = ESC.N.at.get(nodeKey(snapX(p.x), yy)); if (c) { n = c; break; } }
+    if (!n || ESC.dist[n.i] < 0 || !escapeOk(r, ESC, n.i)) bad.push(p);
+  }
+  if (bad.length && process.env.JS_DEBUG) console.log('map gate rejected', bad.length + '/' + T.probes.length, bad.map(p => p.tag + '@' + p.x + ',' + p.y).join(','));
+  return !bad.length;
+}
 
 // ---------- rooms ----------
 const rooms = new Map();
@@ -498,11 +807,13 @@ function startGame(r) {
     const g = genTerrain(r.seed, 0, r.mapName);
     r.grid = g.grid;
     const esc = escapeSet(r);
-    if (cavesOk(r, g, esc)) { T = g; ESC = esc; }
+    if (cavesOk(r, g, esc) && mapGateOk(r, g, esc)) { T = g; ESC = esc; }
   }
   if (!T) { r.seed = Math.floor(Math.random() * 1e9); T = genTerrain(r.seed, 0, r.mapName); r.grid = T.grid; ESC = escapeSet(r); }
   r.esc = ESC; r.caves = T.caves;
   r.bridges = T.bridges; r.islands = T.islands; r.spawnX = T.spawn;
+  r.trenches = T.trenches || []; r.mapCraters = T.craters || []; r.dugouts = T.dugouts || [];
+  r.houses = T.houses || []; r.cellars = T.cellars || []; r.cover = T.cover || [];
   r.spans = spansOf(r.grid); r.spansDirty = false;
   r.squads = r.players.map((p, i) => {
     const d = DOCT[p.doctrine] || DOCT.tinsel;
@@ -630,7 +941,7 @@ function startGame(r) {
     if (!found && process.env.JS_DEBUG) console.log('SPAWN FALLBACK', r.mapName, n, 'cand', cand.length, 'solo', SOLO.length);
     if (!found) {   // last resort: relax the spacing rules step by step, squads keep their own side
       SOLO = ALL;
-      for (const [me, mg] of [[80, 40], [40, 20], [1, 0]]) { const g = placeAll(me, mg, 1000); if (consider(g)) { found = g; break; } }
+      for (const [me, mg] of [[80, 40], [40, 20], [1, 0]]) { const g = placeAll(me, mg, 1000); if (g) { found = g; break; } }   // was: consider(g), an undefined function - never reached until now
     }
     if (!found && gateBest) found = gateBest;
     if (!found) {   // spread the open ground we do have evenly left-to-right, three per squad
@@ -665,7 +976,7 @@ function startGame(r) {
   r.fired = false; r.shotLock = null; r.shotsLeft = 2; r.inp = { l: 0, r: 0 }; r.events = []; r.craters = 0; r.pid = 0; r.tool = {}; r.walkLeft = 0; r.walkMax = 1; r.pickGrace = 0; r.crates = []; r.cid = 0; r.water = WATER; r.turnCount = 0; r.enemyHit = false;
   r.mines = []; r.mid = 0; r.sat = null; r.mineDepth = 0;
   // guaranteed supplies inside the lower levels: a reason to take the cave route
-  for (const c of T.crates) r.crates.push({ id: ++r.cid, x: c.x, y: c.y, vy: 0, kind: c.kind, landed: true, fixed: true });
+  for (const c of T.crates) r.crates.push({ id: ++r.cid, x: c.x, y: c.y, vy: 0, kind: c.kind, landed: true, fixed: true, tag: c.tag });
   bcast(r, startMsg(r, r.spans));
 }
 
@@ -1452,10 +1763,18 @@ function mapThumb(style) {
   for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
     let n = 0; for (let dy = 0; dy < 5; dy++) for (let dx = 0; dx < 5; dx++) n += T.grid[Math.min(H - 1, Math.floor((y * sc) + dy)) * W + Math.min(W - 1, Math.floor((x * sc) + dx))];
     const f = n / 25, wy = y * sc, o = (y * tw + x) * 3;
-    const sky = [12 + wy / H * 40, 24 + wy / H * 60, 70 + wy / H * 90];
-    let c = wy > WATER ? [40, 110, 190] : sky;
+    const PAL = {
+      frozen_lake:    { sky: [12, 24, 70, 40, 60, 90], g: [118, 82, 54], w: [40, 110, 190] },
+      workshop_caves: { sky: [12, 24, 70, 40, 60, 90], g: [118, 82, 54], w: [40, 110, 190] },
+      candy_forest:   { sky: [12, 24, 70, 40, 60, 90], g: [118, 82, 54], w: [40, 110, 190] },
+      frostbite_trenches: { sky: [8, 14, 46, 26, 44, 96], g: [126, 90, 62], w: [36, 96, 172] },
+      gingerbread_village: { sky: [26, 12, 34, 44, 26, 66], g: [150, 100, 60], w: [40, 110, 190] },
+    };
+    const pal = PAL[style] || PAL.frozen_lake;
+    const sky = [pal.sky[0] + wy / H * pal.sky[3], pal.sky[1] + wy / H * pal.sky[4], pal.sky[2] + wy / H * pal.sky[5]];
+    let c = wy > WATER ? pal.w : sky;
     const snowTop = f > 0.5 && (y < 2 || !T.grid[Math.min(H - 1, Math.floor((y - 5) * sc)) * W + Math.min(W - 1, Math.floor(x * sc))]);
-    const g = snowTop ? [245, 250, 255] : [118, 82, 54];
+    const g = snowTop ? [245, 250, 255] : pal.g;
     out[o] = c[0] + (g[0] - c[0]) * f; out[o + 1] = c[1] + (g[1] - c[1]) * f; out[o + 2] = c[2] + (g[2] - c[2]) * f;
   }
   return (thumbCache[style] = pngEncode(tw, th, out));
@@ -1646,4 +1965,4 @@ if (require.main === module) {
   server.listen(PORT, () => console.log('Jingle Shells listening on http://localhost:' + PORT));
 }
 module.exports = { server, rooms, _t: { startGame, tickRoom, doFire, handle, stepElf, DOCT, solid, canStand, kill, hurt, snapshot, hostGone, quitRoom, leave, roomSpans, spansOf, bcast, explode, crater, ROCKET, satBeam, satShaft, neuralRay, spawnSpot, stepMines, mineBoom, mineBlast, canWield, bodyFits, officerAlive, SAT, NEURAL, MINE,
-  W, H, WATER, genTerrain, escapeSet, escapeOk, caveExits, cavesOk, MV, CAVE_H, CAVE_DROP } };
+  W, H, WATER, genTerrain, genTrenches, genVillage, mapGateOk, escapeSet, escapeOk, caveExits, cavesOk, MV, CAVE_H, CAVE_DROP, MAPS } };

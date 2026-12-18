@@ -4,3 +4,4 @@ test*.js
 mapdump.js
 *.log
 .DS_Store
+node_modules

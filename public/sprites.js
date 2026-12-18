@@ -694,14 +694,19 @@ function carve(tctx, cx, cy, r) {
 
 // ---------- backdrop ----------
 let SKY = null, LAYERS = null;
-function buildBackdrop(seed) {
+// per-map sky palettes (kept separate from the shared art so other work on this file merges clean)
+const SKY_TINTS = {
+  frostbite_trenches: ['#080d20', '#0b1430', '#111e46', '#182c60', '#203c7a', '#2a5092', '#3b6aae', '#5d8ac6', '#8fb0d8'],
+  gingerbread_village: ['#180a20', '#26102c', '#381432', '#4c1c38', '#62283c', '#7c3c46', '#9a5850', '#bd7a60', '#dcab78'],
+};
+function buildBackdrop(seed, style) {
   const r = rng(seed ^ 0x5eed);
   // everything below is authored in the original 1600x900 space and scaled to the real world,
   // so the sky, the moon and the three parallax ridges grow with it and keep their proportions
   const OW = 1600, OH = 900, kx = W / OW, ky = H / OH;
   const sc = g => g.setTransform(kx, 0, 0, ky, 0, 0);
   SKY = cv(W, H); let x = SKY.getContext('2d'); sc(x);
-  const stops = ['#060a22', '#0a1236', '#0f1b4b', '#16276a', '#213a86', '#2f509f', '#456bb3', '#6a8cc8', '#92b0d9'];
+  const stops = SKY_TINTS[style] || ['#060a22', '#0a1236', '#0f1b4b', '#16276a', '#213a86', '#2f509f', '#456bb3', '#6a8cc8', '#92b0d9'];
   stops.forEach((c, i) => { x.fillStyle = c; x.fillRect(0, i * 100, OW, 101); });
   for (let i = 0; i < 170; i++) { x.fillStyle = r() < 0.2 ? '#ffe9a8' : '#ffffff'; const s = r() < 0.15 ? 3 : 2; x.fillRect(Math.floor(r() * OW), Math.floor(r() * 460), s, s); }
   for (let ax = 0; ax < OW; ax += 4) { const ay = 150 + 45 * Math.sin(ax * 0.006) + 20 * Math.sin(ax * 0.021 + 1); for (let k = 0; k < 16; k++) { x.fillStyle = 'rgba(90,255,180,' + (0.2 - k * 0.012).toFixed(3) + ')'; x.fillRect(ax, Math.round(ay / 4) * 4 + k * 4, 4, 4); } }

@@ -140,6 +140,8 @@ const MAPINFO = [
   ['frozen_lake', 'FROZEN LAKE', 'Central ridge, ice shelves, outlying islets.'],
   ['workshop_caves', 'WORKSHOP CAVES', 'Tunnels, shafts, a contested pillar.'],
   ['candy_forest', 'CANDY FOREST', 'Stepped islands and candy-cane bridges.'],
+  ['frostbite_trenches', 'FROSTBITE TRENCHES', 'Two trench lines, dugouts, a cratered no man\'s land.'],
+  ['gingerbread_village', 'GINGERBREAD VILLAGE', 'Six houses to clear, balconies, a cellar level.'],
 ];
 function buildMaps(el, onPick) {
   el.innerHTML = '';
@@ -262,7 +264,7 @@ function startGame(m) {
   grid = new Uint8Array(W * H);
   for (let x = 0; x < W; x++) { const c = m.spans[x]; for (let i = 0; i < c.length; i += 2) for (let y = c[i]; y < c[i + 1]; y++) grid[y * W + x] = 1; }
   terrain = Art.buildTerrain(m.spans, m.seed, m.bridges); tctx = terrain.getContext('2d', { willReadFrequently: true });
-  Art.buildBackdrop(m.seed);
+  Art.buildBackdrop(m.seed, m.map);
   props = Art.makeProps(m.spans, m.seed);
   $('lobby').classList.add('hidden'); $('over').classList.add('hidden'); $('hud').classList.remove('hidden');
   buildHud();
