@@ -10,7 +10,7 @@ const ART = window.Art;
 const cv = $('cv'), ctx = cv.getContext('2d');
 const DOCS = {
   tinsel: ['Tinsel Recon', '+25% speed and walking range, high jump, 3 snowball teleports. Tool (T): Tinsel Grapple, hook a ledge and reel yourself up.'],
-  heavy: ['Gingerbread Heavy', '125 HP, 20% less knockback, 10 mortar shells with a bigger blast. Tool (T): Snow Wall, drop a packed-snow wall in front of you.'],
+  heavy: ['Gingerbread Heavy', '125 HP, 20% less knockback, 10 mortar shells with a bigger blast. Tool (T): Snow Wall, drop a packed-snow wall in front of you. Weapon (B): Bazooka, 3 rockets that loop-the-loop before a huge crater.'],
   bruiser: ['Sugar-Rush Bruiser', '+30% melee/shotgun damage, double jump. Tool (T): Sugar Dash, barrel forward and send enemies flying.'],
   command: ['North Pole High Command', '3 sleigh airstrikes. With a live Officer each drops 7 bombs in a tight line, plus an aim and velocity bonus.'],
 };
@@ -21,7 +21,8 @@ const WEAPONS = [
   ['airstrike', 'Sleigh Airstrike'], ['flask', 'Maple Flask'], ['teleport', 'Snowball Teleport'],
   ['grenade', 'Bauble Bomb'], ['drones', 'Shelf-Elf Drones'],
 ];
-const CHARGED = { mortar: 1, teleport: 1, grenade: 1 };
+const BAZ = ['bazooka', 'Gingerbread Bazooka'];                 // Heavy only, key B, 3 per match
+const CHARGED = { mortar: 1, teleport: 1, grenade: 1, bazooka: 1 };
 const CLICKFIRE = { airstrike: 1, drones: 1 };
 
 // ---------- audio (all synthesis lives in public/audio.js) ----------
@@ -37,7 +38,8 @@ let ws = null, myId = null, roomInfo = null, selColor = 'red', selDoc = 'tinsel'
 let ropes = [];
 let G = null, snap = null, terrain = null, tctx = null, grid = null, props = [];
 let elves = [], particles = [], fireballs = [], floaters = [];
-let curWL = WATER, wind = 0, shake = 0, lastBoom = { x: 0, y: 0, t: -9 };
+let curWL = WATER, wind = 0, shake = 0, flash = 0, lastBoom = { x: 0, y: 0, t: -9 };
+let rocketIds = new Set();
 const keys = {};
 let aim = 30, power = 0, charging = false, curW = 'rifle', overview = false, lookKey = false, landing = null, dcTimer = null, hadSession = false;
 let mouse = { x: 1200, y: 400 };
@@ -276,6 +278,7 @@ function myActive() { return snap && snap.act >= 0 && elfSq(snap.act) === mySq()
 function spectating() { const my = mySq(); if (my < 0 || !snap) return false; return !snap.el.slice(my * 3, my * 3 + 3).some(e => e.al); }
 function setWeapon(w) {
   if (snap && snap.lock) return;
+  if (w === 'bazooka' && (!G || G.squads[mySq()].doctrine !== 'heavy')) return;
   if (ammoOf(w) === 0) return;
   if (w === 'airstrike' && !snap.sq[mySq()].off) return;
   curW = w;
@@ -285,8 +288,13 @@ function ammoOf(w) { const q = snap && snap.sq[mySq()]; if (!q) return 0; return
 function buildHud() {
   $('squads').innerHTML = G.squads.map((q, i) => '<div class="sq" id="sq' + i + '" style="border-color:' + COLORS[q.color] + '"><b>' + esc(q.name) + '</b> <span class="rg">' + Art.TEAM_NAMES[q.color].toUpperCase() + '</span><small>' + DOCS[q.doctrine][0] + '</small><div class="bar"><i></i></div></div>').join('');
   G.squads.forEach((q, i) => { const el = $('sq' + i), b = el && el.querySelector('b'); if (b) b.insertAdjacentElement('afterbegin', flagEl(q.side, 2)); });
-  const my0 = mySq(), tl = my0 >= 0 && TOOLS[G.squads[my0].doctrine], list = tl ? WEAPONS.concat([tl]) : WEAPONS;
-  $('weapons').innerHTML = list.map((w, i) => '<div class="wp" data-w="' + w[0] + '"><em>' + (i >= 10 ? 'T' : (i + 1) % 10) + '</em><img src="' + Art.weaponIcon(w[0]) + '"><span class="nm">' + w[1].split(' ').slice(-1)[0] + '</span><span class="n"></span></div>').join('');
+  const my0 = mySq(), tl = my0 >= 0 && TOOLS[G.squads[my0].doctrine], list = WEAPONS.slice();
+  if (my0 >= 0 && G.squads[my0].doctrine === 'heavy') list.push(BAZ);   // bazooka: Heavy only
+  if (tl) list.push(tl);
+  $('weapons').innerHTML = list.map((w, i) => {
+    const key = i < 10 ? String((i + 1) % 10) : (tl && w[0] === tl[0] ? 'T' : 'B');
+    return '<div class="wp" data-w="' + w[0] + '"><em>' + key + '</em><img src="' + Art.weaponIcon(w[0]) + '"><span class="nm">' + w[1].split(' ').slice(-1)[0] + '</span><span class="n"></span></div>';
+  }).join('');
   document.querySelectorAll('.wp').forEach(d => d.onclick = () => { if (isMyTurn()) setWeapon(d.dataset.w); });
   // squad roster: shows my elves, and lets me choose who acts before I move/aim/fire
   const pk = $('pick'); pk.innerHTML = '';
@@ -332,6 +340,21 @@ function boomFx(x, y, r) {
   for (let i = 0; i < r * 0.5; i++) { const a = Math.random() * 6.28; pix(x, y, Math.cos(a) * 40, -30 - Math.random() * 50, 1.2 + Math.random() * .8, '#fff', 4, -20); }
 }
 function snowFx(x, y, n, c) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, sp = 30 + Math.random() * 120; pix(x, y, Math.cos(a) * sp, Math.sin(a) * sp - 60, .4 + Math.random() * .5, c || '#fff', 2 + (i % 2) * 2); } }
+// BAZOOKA ka-boom: white-orange flash, 0.6 s of shake, snow chunks + smoke + comic text
+const SNOWC = ['#ffffff', '#dfeaf8', '#b0ccee', '#8fd8ff'];
+function bigBoom(x, y, r) {
+  flash = 1; shake = Math.max(shake, r / 3.4);
+  for (let i = 0; i < 70; i++) {   // snow chunks thrown up, heavy, tumbling
+    const a = -Math.PI / 2 + (Math.random() - .5) * 2.6, sp = 120 + Math.random() * 460;
+    pix(x, y, Math.cos(a) * sp, Math.sin(a) * sp, 1.1 + Math.random() * 1.1, SNOWC[i % 4], 3 + (i % 4), 700);
+  }
+  for (let i = 0; i < 26; i++) {   // smoke: slow, rising, no gravity
+    const a = Math.random() * 6.28, sp = 20 + Math.random() * 90;
+    pix(x + (Math.random() - .5) * r, y + (Math.random() - .5) * r * .5, Math.cos(a) * sp, Math.sin(a) * sp - 40, 1.4 + Math.random() * .8, i % 3 ? 'rgba(70,62,66,.75)' : 'rgba(140,130,132,.6)', 5 + (i % 3) * 2, -30);
+  }
+  pow(x, y - r * .55, 'KA-BOOM!', '#ff7a2a');
+  floaters.push({ x, y: y - r * .55, t: 1.6, txt: 'KA-BOOM!!', c: '#fff', big: 1, dy: -26 });
+}
 function checkProps() {
   for (const p of props) {
     if (!p.alive) continue;
@@ -347,14 +370,15 @@ function handleEv(v) {
       SFX.shot(v.w);
       const r = elves[v.id]; if (r) r.kick = 5;
       const m = Art.muzzle(v.w) + 4, mx = v.x + Math.cos(v.a) * m, my = v.y + Math.sin(v.a) * m;
-      if (v.w === 'rifle' || v.w === 'pistol' || v.w === 'shotgun' || v.w === 'mortar') {
-        fireballs.push({ x: mx, y: my, r: v.w === 'pistol' ? 9 : 14, t: 0, max: 0.1, mz: 1 });
-        for (let i = 0; i < 6; i++) pix(mx, my, Math.cos(v.a) * (60 + Math.random() * 80) + (Math.random() - .5) * 80, Math.sin(v.a) * (60 + Math.random() * 80) + (Math.random() - .5) * 80 - 20, .4 + Math.random() * .3, i % 2 ? '#aaa' : '#ffd23f', 3, 0);
+      if (v.w === 'rifle' || v.w === 'pistol' || v.w === 'shotgun' || v.w === 'mortar' || v.w === 'bazooka') {
+        fireballs.push({ x: mx, y: my, r: v.w === 'pistol' ? 9 : v.w === 'bazooka' ? 26 : 14, t: 0, max: v.w === 'bazooka' ? 0.16 : 0.1, mz: 1 });
+        const nb = v.w === 'bazooka' ? 16 : 6;
+        for (let i = 0; i < nb; i++) pix(mx, my, Math.cos(v.a) * (60 + Math.random() * 80) + (Math.random() - .5) * 80, Math.sin(v.a) * (60 + Math.random() * 80) + (Math.random() - .5) * 80 - 20, .4 + Math.random() * .3, i % 2 ? '#aaa' : '#ffd23f', 3, 0);
         if (v.w !== 'mortar') pix(v.x, v.y, -v.f * 40 - 20 * Math.random(), -90, .6, '#d9a441', 2);
       }
       break;
     }
-    case 'boom': Art.carve(tctx, v.x, v.y, v.r); gcarve(v.x, v.y, v.r); boomFx(v.x, v.y, v.r); SFX.boom(v.r); pow(v.x, v.y - v.r, v.r >= 45 ? 'KA-BOOM!' : 'BOOM!', v.r >= 45 ? '#ff7a2a' : '#ffd23f'); checkProps(); break;
+    case 'boom': Art.carve(tctx, v.x, v.y, v.r); gcarve(v.x, v.y, v.r); boomFx(v.x, v.y, v.r); SFX.boom(v.r); if (v.r >= 90) bigBoom(v.x, v.y, v.r); pow(v.x, v.y - v.r, v.r >= 45 ? 'KA-BOOM!' : 'BOOM!', v.r >= 45 ? '#ff7a2a' : '#ffd23f'); checkProps(); break;
     case 'crater': if (v.fx === 'mint' || v.fx === 'nut') for (let i = 0; i < 6; i++) pix(v.x, v.y, (Math.random() - .5) * 160, -60 - Math.random() * 100, .5, v.fx === 'mint' ? (i % 2 ? '#fff' : '#e03040') : '#a8763a', 2); Art.carve(tctx, v.x, v.y, v.r); gcarve(v.x, v.y, v.r); snowFx(v.x, v.y, 8); for (let i = 0; i < 5; i++) pix(v.x, v.y, (Math.random() - .5) * 160, -80 - Math.random() * 100, .7, DIRT[i % 6], 3); SFX.crater(); checkProps(); break;
     case 'hit': if (v.fx === 'mint') { for (let i = 0; i < 12; i++) pix(v.x, v.y, (Math.random() - .5) * 260, -60 - Math.random() * 160, .6, i % 2 ? '#fff' : '#e03040', 3); pow(v.x, v.y - 10, 'CRUNCH!', '#fff'); } else if (v.fx === 'nut') { for (let i = 0; i < 8; i++) pix(v.x, v.y, (Math.random() - .5) * 200, -40 - Math.random() * 120, .6, i % 2 ? '#8a5a2a' : '#d9b070', 3); pow(v.x, v.y - 10, 'CRACK!', '#d9b070'); } else { snowFx(v.x, v.y, 10, '#d62839'); pow(v.x, v.y - 10, 'PLINK!', '#fff'); } SFX.hit(); break;
     case 'bounce': SFX.ping(); for (let i = 0; i < 4; i++) pix(v.x, v.y, (Math.random() - .5) * 120, -50 - Math.random() * 60, .5, i % 2 ? '#ff6a78' : '#ffd23f', 2); break;
@@ -455,6 +479,7 @@ window.addEventListener('keydown', e => {
   if ((k === 'w' || k === 'enter') && !e.repeat && myActive()) { const d = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0); send({ t: 'jump', d }); }
   if (k === 'backspace') { e.preventDefault(); if (!e.repeat && myActive()) send({ t: 'jump', b: 1 }); }
   if (k === 't' && !e.repeat && isMyTurn()) { const tl = TOOLS[G.squads[mySq()].doctrine]; if (tl) setWeapon(tl[0]); }
+  if (k === 'b' && !e.repeat && isMyTurn()) setWeapon('bazooka');   // Heavy only; ignored otherwise
   if ((k === 'q' || k === 'e') && !e.repeat) pickDelta(k === 'q' ? -1 : 1);
   if (/^[0-9]$/.test(k) && isMyTurn()) { const i = k === '0' ? 9 : +k - 1; if (WEAPONS[i]) setWeapon(WEAPONS[i][0]); }
   if ((k === '=' || k === '+') && !e.repeat) setZoom(1); if (k === '-' && !e.repeat) setZoom(-1);
@@ -492,16 +517,16 @@ function updateCam(dt) {
   if (snap) {
     const act = snap.act >= 0 ? elves[snap.act] : null;
     const air = snap.sl || snap.pr.some(p => p[0] === 'gift');
-    const proj = snap.pr.find(p => p[0] === 'mortar' || p[0] === 'snow') || snap.pr[0];
+    const proj = snap.pr.find(p => p[0] === 'mortar' || p[0] === 'snow' || p[0] === 'rocket') || snap.pr[0];
     landing = null;
     if (overview || air || (isMyTurn() && (curW === 'airstrike' || curW === 'drones'))) { tz = zMin; tx = W / 2; ty = H / 2; }
     else if (lookKey && (isMyTurn() || spectating())) { tx = mouse.x; ty = mouse.y; rate = 6; tz = zNear * 0.8; }
-    else if (isMyTurn() && (curW === 'mortar' || curW === 'teleport') && power > 0 && act && act.t && act.t.al) {
+    else if (isMyTurn() && (curW === 'mortar' || curW === 'teleport' || curW === 'bazooka') && power > 0 && act && act.t && act.t.al) {
       const pr = predictShot(act, power); landing = pr; const ex = pr.end[0], ey = Math.min(pr.end[1], curWL);
       const minx = Math.min(act.x, ex) - 140, maxx = Math.max(act.x, ex) + 140, miny = Math.min(act.y - 60, ey) - 120, maxy = Math.max(act.y + 40, ey) + 90;
       tz = Math.max(zMin, Math.min(zNear, vw / (maxx - minx), vh / (maxy - miny))); tx = (minx + maxx) / 2; ty = (miny + maxy) / 2; rate = 7;
     }
-    else if (proj) { tx = proj[1]; ty = proj[2]; rate = 10; tz = zNear * 0.85; if (proj[0] === 'mortar' && act && act.t) { const ddx = Math.abs(proj[1] - act.x); if (ddx > 450) tz = Math.max(zMin, zNear * 0.85 * 450 / ddx); } }
+    else if (proj) { tx = proj[1]; ty = proj[2]; rate = 10; tz = zNear * 0.85; if ((proj[0] === 'mortar' || proj[0] === 'rocket') && act && act.t) { const ddx = Math.abs(proj[1] - act.x), reach = proj[0] === 'rocket' ? 700 : 450; if (ddx > reach) tz = Math.max(zMin, zNear * 0.85 * reach / ddx); } }
     else if (clock - lastBoom.t < 1.0) { tx = lastBoom.x; ty = lastBoom.y; rate = 6; }
     else if (act) { tx = act.x; ty = act.y - 40; }
   }
@@ -599,12 +624,13 @@ function drawAimAssist(i, r, t) {
   const rd = 70 + Math.round(Math.sin(t * 6) * 2), rx = Math.round(ox + dx * rd), ry = Math.round(oy + dy * rd);
   ctx.fillStyle = '#0c1130'; ctx.fillRect(rx - 8, ry - 2, 16, 4); ctx.fillRect(rx - 2, ry - 8, 4, 16);
   ctx.fillStyle = '#ffd23f'; ctx.fillRect(rx - 7, ry - 1, 5, 2); ctx.fillRect(rx + 2, ry - 1, 5, 2); ctx.fillRect(rx - 1, ry - 7, 2, 5); ctx.fillRect(rx - 1, ry + 2, 2, 5);
-  if (CHARGED[w] && power > 0 && w !== 'grenade') {
+  if (CHARGED[w] && power > 0 && w !== 'grenade' && w !== 'bazooka') {
     for (let k = 0; k < 20; k++) { const d = 26 + k * 4; if (k / 20 > power) break; ctx.fillStyle = k < 8 ? '#66ff66' : k < 14 ? '#ffd23f' : '#ff5a4a'; ctx.fillRect(Math.round(ox + dx * d) - 1, Math.round(oy + dy * d) - 1, 4, 4); }
     const pr = predictShot(r, power);
     pr.pts.forEach(([px, py], k) => { ctx.fillStyle = 'rgba(255,255,255,' + Math.max(.2, .85 - k / 90).toFixed(2) + ')'; ctx.fillRect(Math.round(px), Math.round(py), 3, 3); });
     const [ex, ey] = pr.end, cy = Math.round(Math.min(ey, curWL)); ctx.fillStyle = '#ff5a4a'; ctx.fillRect(Math.round(ex) - 6, cy - 1, 12, 3); ctx.fillRect(Math.round(ex) - 1, cy - 6, 3, 12);
   }
+  if (w === 'bazooka' && power > 0) text('LOOP-THE-LOOP!', ox + dx * 96, oy + dy * 96 - 18, '#ff9a3a', 10);
   if (w === 'drones') {
     let dx2 = mouse.x - r.x, dy2 = mouse.y - (r.y - 18); const dl = Math.hypot(dx2, dy2), mx = dl > 650 ? 650 / dl : 1;
     const tx = r.x + dx2 * mx, ty = r.y - 18 + dy2 * mx;
@@ -674,7 +700,7 @@ function frame(now) {
     if (snap.sl) { Art.drawSleigh(ctx, snap.sl, t); if (Math.random() < .8) pix(snap.sl.x - snap.sl.d * 60, snap.sl.y + 10 + Math.random() * 12, -snap.sl.d * 20, 20, .8, ['#ffd23f', '#fff', '#ff9ad5'][Math.floor(Math.random() * 3)], 3, 50); }
     for (const c of snap.cr || []) Art.drawCrate(ctx, c[1], c[2], c[3], c[4], t);
     for (const rp of ropes) { rp.t -= dt; drawRope(rp.x1, rp.y1, rp.x2, rp.y2, rp.hit); } ropes = ropes.filter(rp => rp.t > 0);
-    for (const p of snap.pr) { Art.drawProj(ctx, p[0], p[1], p[2], p[3], t); if (p[0] === 'nade') Art.drawNadeFuse(ctx, p[1], p[2], p[5], t); if (p[0] === 'mint' && Math.random() < .6) pix(p[1], p[2], (Math.random() - .5) * 20, (Math.random() - .5) * 20, .25, Math.random() < .5 ? '#fff' : '#e03040', 2, 0); if (p[0] === 'drone' && Math.random() < .3) pix(p[1], p[2] + 6, (Math.random() - .5) * 10, 20, .3, '#ffd23f', 2, 0); if (p[0] === 'mortar' || p[0] === 'gift') { if (Math.random() < .8) pix(p[1], p[2], (Math.random() - .5) * 30, (Math.random() - .5) * 30, .5, Math.random() < .5 ? '#ff9a3a' : '#bbb', 3, -20); } if (p[0] === 'bullet') pix(p[1], p[2], 0, 0, .12, '#ffd23f', 2, 0); }
+    for (const p of snap.pr) { if (p[0] === 'rocket') { Art.rocketTrail(ctx, p[1], p[2], p[3], t, 2); if (Math.random() < .5) pix(p[1] - Math.cos(p[3]) * 14, p[2] - Math.sin(p[3]) * 14, (Math.random() - .5) * 30, (Math.random() - .5) * 30 - 10, .45, Math.random() < .5 ? '#cfd6e2' : '#ffb060', 3, -10); } Art.drawProj(ctx, p[0], p[1], p[2], p[3], t); if (p[0] === 'nade') Art.drawNadeFuse(ctx, p[1], p[2], p[5], t); if (p[0] === 'mint' && Math.random() < .6) pix(p[1], p[2], (Math.random() - .5) * 20, (Math.random() - .5) * 20, .25, Math.random() < .5 ? '#fff' : '#e03040', 2, 0); if (p[0] === 'drone' && Math.random() < .3) pix(p[1], p[2] + 6, (Math.random() - .5) * 10, 20, .3, '#ffd23f', 2, 0); if (p[0] === 'mortar' || p[0] === 'gift') { if (Math.random() < .8) pix(p[1], p[2], (Math.random() - .5) * 30, (Math.random() - .5) * 30, .5, Math.random() < .5 ? '#ff9a3a' : '#bbb', 3, -20); } if (p[0] === 'bullet') pix(p[1], p[2], 0, 0, .12, '#ffd23f', 2, 0); }
     if (isMyTurn() && elves[snap.act] && elves[snap.act].t.al) drawAimAssist(snap.act, elves[snap.act], t);
   }
   Art.drawWater(ctx, t, curWL);
@@ -692,6 +718,20 @@ function frame(now) {
   ctx.globalAlpha = 1; floaters = floaters.filter(f => f.t > 0);
   cam.x = sv.x; cam.y = sv.y;
   drawSnow(dt);
+  // rocket engine loop: one whoosh per live rocket id, torn down on impact/disappearance
+  if (snap) {
+    const live = new Set();
+    for (const p of snap.pr) if (p[0] === 'rocket') live.add(p[4]);
+    for (const id of rocketIds) if (!live.has(id)) SFX.rocketWhooshStop(id);
+    for (const id of live) if (!rocketIds.has(id)) SFX.rocketWhooshStart(id);
+    rocketIds = live;
+  }
+  if (flash > 0) {
+    flash = Math.max(0, flash - dt / 0.3);
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(255,236,190,' + (flash * flash * 0.72).toFixed(3) + ')';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

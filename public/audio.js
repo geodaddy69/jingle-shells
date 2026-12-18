@@ -22,17 +22,43 @@ window.AudioMod = (function () {
   }
   function chain(ac, on) {
     const m = ac.createGain(); m.gain.value = on ? MASTER : 0;
+    const d = ac.createGain(); d.gain.value = 1;                 // duck: huge booms pull everything else down
     const c = ac.createDynamicsCompressor();
     c.threshold.value = -12; c.knee.value = 6; c.ratio.value = 6; c.attack.value = 0.004; c.release.value = 0.22;
     const s = ac.createWaveShaper(); s.curve = softCurve(); s.oversample = '2x';
-    m.connect(c); c.connect(s); s.connect(ac.destination);
-    return { master: m, bus: m };
+    m.connect(d); d.connect(c); c.connect(s); s.connect(ac.destination);
+    return { master: m, bus: m, duck: d };
+  }
+  let DUCK = null;
+  function duckOthers(t) {          // ~35% for ~0.8 s after the first 0.2 s of the huge boom, then ramp back
+    const g = DUCK; if (!g) return;
+    try {
+      g.gain.cancelScheduledValues(t);
+      g.gain.setValueAtTime(1, t);
+      g.gain.linearRampToValueAtTime(0.36, t + 0.2);
+      g.gain.setValueAtTime(0.36, t + 0.68);
+      g.gain.linearRampToValueAtTime(1, t + 1.05);
+    } catch (e) { }
+  }
+  // heavier drive, only for the bazooka shot and the huge boom: harder curve, one node per context
+  const hotNodes = new WeakMap();
+  function hardCurve() {
+    const n = 2048, c = new Float32Array(n), k = 5.5, norm = Math.tanh(k);
+    for (let i = 0; i < n; i++) { const x = i / (n - 1) * 2 - 1; c[i] = Math.tanh(k * x) / norm * 0.99; }
+    return c;
+  }
+  function hotBus(ac, dest) {
+    let h = hotNodes.get(ac);
+    if (!h) { h = ac.createWaveShaper(); h.curve = hardCurve(); h.oversample = '4x'; hotNodes.set(ac, h); }
+    try { h.disconnect(); } catch (e) { }
+    h.connect(dest);
+    return h;
   }
   function ensure() {
     if (!AC) {
       try {
         AC = new (window.AudioContext || window.webkitAudioContext)();
-        const g = chain(AC, mode !== 2); master = g.master; bus = g.bus;
+        const g = chain(AC, mode !== 2); master = g.master; bus = g.bus; DUCK = g.duck;
         applyLabel();
       } catch (e) { AC = null; return null; }
     }
@@ -251,6 +277,17 @@ window.AudioMod = (function () {
     const n = big ? 7 : 4;                                                   // crackle
     for (let i = 0; i < n; i++) nz(ac, dest, t, 0.03 + Math.random() * 0.03, (0.10 + Math.random() * 0.14) * k, 'bandpass', 900 + Math.random() * 2200, 0, 3, 0.25 + Math.random() * (big ? 1.2 : 0.6));
   }
+  // comic 'tinnitus' sting: quiet 3.4 kHz sine, long fade, sits behind the boom
+  function fxTinnitus(ac, dest, t) {
+    const t0 = Math.max(0, t + 0.30);
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sine'; o.frequency.setValueAtTime(3400, t0);
+    o.frequency.linearRampToValueAtTime(3250, t0 + 1.2);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(0.028, t0 + 0.08);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.2);
+    o.connect(g); g.connect(dest); o.start(t0); o.stop(t0 + 1.25);
+  }
   function fxCrater(ac, dest, t) {
     nz(ac, dest, t, 0.2, 0.4, 'lowpass', 1600, 200);
     tone(ac, dest, t, 'sine', 150, 60, 0.18, 0.3);
@@ -322,7 +359,7 @@ window.AudioMod = (function () {
   const LIB = {
     kit: fxKit, rifle: fxRifle, pistol: fxPistol, shotgun: fxShotgun, mortar: fxMortar,
     bazooka: fxBazooka, rocketWhoosh: fxRocketWhoosh,
-    grenade: fxGrenade, drone: fxDrone, boomBig: fxBoom, boomHuge: fxBoomHuge, boomSmall: fxBoom, crater: fxCrater,
+    grenade: fxGrenade, drone: fxDrone, boomBig: fxBoom, boomHuge: fxBoomHuge, tinnitus: fxTinnitus, boomSmall: fxBoom, crater: fxCrater,
     hit: fxHit, dmg: fxDmg, jump: fxJump, splash: fxSplash, bells: fxBells, punch: fxPunch,
     heal: fxHeal, tp: fxTp, turn: fxTurn, drop: fxDrop, ping: fxPing, die: fxDie,
   };
@@ -335,7 +372,9 @@ window.AudioMod = (function () {
     if (mode === 2) return;
     const ac = ensure(); if (!ac) return;
     const fn = LIB[name]; if (!fn) return;
-    try { fn(ac, bus, ac.currentTime + 0.03, RENDER_ARG[name]); } catch (e) { }
+    const hot = name === 'bazooka' || name === 'boomHuge';
+    try { fn(ac, hot ? hotBus(ac, bus) : bus, ac.currentTime + 0.03, RENDER_ARG[name]); } catch (e) { }
+    if (name === 'boomHuge') { duckOthers(ac.currentTime + 0.03); play('tinnitus'); }   // duck the world, then the ear-ring
     dbg.total++; dbg.by[name] = (dbg.by[name] || 0) + 1;
   }
 

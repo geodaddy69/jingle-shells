@@ -17,13 +17,13 @@ const COLORS = ['red', 'blue', 'gold', 'purple'];
 const DOCT = {
   // tool = the doctrine's signature utility (does not end the turn); mortars = starting shells
   tinsel:  { hp: 100, speed: 1.25, jump: -500, kbIn: 1,   out: 1,   teleports: 3, strikes: 1, dj: false, mortars: 7,  tool: 'grapple', toolN: 6 },
-  heavy:   { hp: 125, speed: 1,    jump: -420, kbIn: 0.8, out: 1,   teleports: 2, strikes: 1, dj: false, mortars: 10, tool: 'wall',    toolN: 3, heavyShell: true },
+  heavy:   { hp: 125, speed: 1,    jump: -420, kbIn: 0.8, out: 1,   teleports: 2, strikes: 1, dj: false, mortars: 10, tool: 'wall',    toolN: 3, heavyShell: true, bazooka: 3 },
   bruiser: { hp: 100, speed: 1,    jump: -420, kbIn: 1,   out: 1.3, teleports: 2, strikes: 1, dj: true,  mortars: 7,  tool: 'dash',    toolN: 4 },
   command: { hp: 100, speed: 1,    jump: -420, kbIn: 1,   out: 1,   teleports: 2, strikes: 3, dj: false, mortars: 7,  tool: null,      toolN: 0 },
 };
 const WALK_PX = 600;          // walking budget per turn (x speed multiplier); retreat after firing is free
 const HOP_COST = 45;
-const WEAPONS = ['rifle', 'pistol', 'mortar', 'shotgun', 'uppercut', 'airstrike', 'flask', 'teleport', 'grenade', 'drones', 'grapple', 'wall', 'dash'];
+const WEAPONS = ['rifle', 'pistol', 'mortar', 'shotgun', 'uppercut', 'airstrike', 'flask', 'teleport', 'grenade', 'drones', 'bazooka', 'grapple', 'wall', 'dash'];
 const NAMES = ['Twinkle', 'Nibbles', 'Bernard', 'Pip', 'Jangle', 'Sprocket', 'Figgy', 'Noodle', 'Tinsel', 'Bobble', 'Cinnamon', 'Mince', 'Wonky', 'Gizmo', 'Snickers', 'Pudding', 'Sprout', 'Holly', 'Crumpet', 'Fizz', 'Binky', 'Toffee', 'Zazzle', 'Dingle'];
 const LINES = {
   airstrike: ['SANTA, YOU BEAUTIFUL BASTARD!', 'RELEASE THE REINDEER!', 'CHRISTMAS DELIVERY, EXPRESS!', 'HE\'S MAKING A LIST. AND CHECKING IT TWICE.'],
@@ -31,6 +31,7 @@ const LINES = {
   tele: ['THAT\'S NOT RETREATING, THAT\'S SNOWBALLING.', 'TACTICAL SNOWBALL MANOEUVRE!', 'NOW YOU SEE HIM, NOW YOU SLUSH.'],
   nade: ['BAUBLES OUT! MIND THE GLASS!', 'DECK THE HALLS WITH BOUGHS OF HOLLY... AND SHRAPNEL!', 'ORNAMENT OUT! EVERYONE DOWN!', 'FRAGILE! THIS WAY UP! BOOM!'],
   drones: ['THEY\'RE WATCHING. THEY\'RE ALWAYS WATCHING.', 'DEPLOY THE SURVEILLANCE ELVES!', 'RELEASE THE SHELF ELVES!', 'FLY, MY PRETTIES. FLY.'],
+  bazooka: ['DEPLOY THE BIG ONE!', 'FIRE IN THE HOLE! MY EARS!', 'THIS ONE LOOPS! HOLD YOUR HATS!', 'STAND BACK, PRIVATE. FURTHER. FURTHER!', 'SANTA SENT A PRESENT. IT IS A ROCKET.'],
   tool: ['TACTICAL REPOSITIONING!', 'DIG IN, MEN!', 'ONWARD! WITH TINSEL!', 'MOVE, MOVE, MOVE!'],
   fall: ['GRAVITY IS ON THE NAUGHTY LIST.', 'WE WILL NOT SPEAK OF THE LANDING.', 'IT\'S NOT THE FALL, IT\'S THE SNOW AT THE BOTTOM.'],
   sd: ['THE ICE IS MELTING. SO IS MY PATIENCE.', 'THE WATER IS RISING! SO IS MY BLOOD PRESSURE!', 'GLOBAL WARMING ISN\'T A HOAX, IT\'S TACTICS.'],
@@ -502,7 +503,7 @@ function startGame(r) {
     const names = NAMES.slice().sort(() => Math.random() - 0.5).slice(0, 3);
     return {
       pid: p.id, name: p.name, color: p.color, doctrine: p.doctrine, side: sideOf(p.side), ptr: 0,
-      ammo: Object.assign({ shotgun: 4, airstrike: d.strikes, flask: 2, teleport: d.teleports, grenade: 3, drones: 1, mortar: d.mortars }, d.tool ? { [d.tool]: d.toolN } : {}),
+      ammo: Object.assign({ shotgun: 4, airstrike: d.strikes, flask: 2, teleport: d.teleports, grenade: 3, drones: 1, mortar: d.mortars, bazooka: d.bazooka | 0 }, d.tool ? { [d.tool]: d.toolN } : {}),
       elves: names.map((nm, k) => ({
         id: i * 3 + k, sq: i, idx: k, name: (k === 0 ? 'Gen. ' : k === 1 ? 'Sgt. ' : 'Pvt. ') + nm,
         x: 0, y: 0, vx: 0, vy: 0, hp: d.hp, maxhp: d.hp, alive: true, face: i % 2 ? -1 : 1,
@@ -745,8 +746,58 @@ function hitElf(r, x, y, skipId) {
   return null;
 }
 
-function spawnBullet(r, kind, x, y, ang, speed, o) {
-  r.proj.push(Object.assign({ id: ++r.pid, k: kind, x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, age: 0, dist: 0, maxDist: 2400, owner: -1, dmg: 10, kb: 100, cr: 6, mult: 1 }, o));
+// ---------- bazooka (Heavy only): boost -> full loop -> ballistic dive ----------
+const ROCKET = {
+  V0: 420, VP: 380,        // launch speed = V0 + power*VP (px/s), along the aim
+  BOOST: 0.30,             // no terrain/elf collision in the first 0.30 s: never blows up in your face
+  LOOP_T: 0.80, LOOP_R: 62, LOOP_S: 230,   // one 360-degree loop, r=62px, 0.8 s, centre still drifting forward
+  GRAV: 700, WIND: 18,     // dive after the loop is ballistic (mortar-ish) and wind-affected
+  CR: 110, DR: 88, DMG: 45, KB: 900,       // 2.2x the mortar crater, mortar-like damage/splash
+};
+function rocketBoom(r, p) {
+  p.dead = true;
+  explode(r, p.x, p.y, ROCKET.CR, ROCKET.DR, ROCKET.DMG, ROCKET.KB, 1);
+}
+function stepRocket(r, p) {
+  if (p.ph === 'boost') {
+    p.x += p.vx * DT; p.y += p.vy * DT;   // straight boost along the aim; no terrain/elf collision
+    p.pt += DT;
+    if (p.pt >= ROCKET.BOOST) {
+      p.ph = 'loop'; p.pt = 0;
+      const ax = Math.cos(p.aim), ay = Math.sin(p.aim);
+      const th0 = Math.atan2(-ax, ay);            // entry tangent matches the aim, so the loop is seamless
+      p.dirx = ax; p.diry = ay; p.th0 = th0;
+      p.cx = p.x - ROCKET.LOOP_R * Math.cos(th0); p.cy = p.y - ROCKET.LOOP_R * Math.sin(th0);
+    }
+    return;
+  }
+  if (p.ph === 'loop') {
+    p.pt += DT;
+    const w = 2 * Math.PI / ROCKET.LOOP_T, th = p.th0 + w * p.pt;
+    const cx = p.cx + p.dirx * ROCKET.LOOP_S * p.pt, cy = p.cy + p.diry * ROCKET.LOOP_S * p.pt;
+    p.x = cx + Math.cos(th) * ROCKET.LOOP_R; p.y = cy + Math.sin(th) * ROCKET.LOOP_R;
+    p.vx = p.dirx * ROCKET.LOOP_S - Math.sin(th) * ROCKET.LOOP_R * w;
+    p.vy = p.diry * ROCKET.LOOP_S + Math.cos(th) * ROCKET.LOOP_R * w;
+    if (p.y > r.water && !solid(r, p.x, p.y)) { ev(r, { k: 'splash', x: p.x, y: r.water }); p.dead = true; }
+    if (p.pt >= ROCKET.LOOP_T) { p.ph = 'dive'; p.pt = 0; }
+    return;
+  }
+  // dive: gravity + wind, normal collision
+  p.vx += r.wind * ROCKET.WIND * DT; p.vy += ROCKET.GRAV * DT;
+  const dist = Math.hypot(p.vx, p.vy) * DT, n = Math.max(1, Math.ceil(dist / 3));
+  const sx = (p.vx * DT) / n, sy = (p.vy * DT) / n;
+  for (let i = 0; i < n; i++) {
+    p.x += sx; p.y += sy;
+    if (p.y > r.water && !solid(r, p.x, p.y)) { ev(r, { k: 'splash', x: p.x, y: r.water }); p.dead = true; return; }
+    if (p.x < 0 || p.x > W || p.y > H) {   // edges: detonate in-world instead of escaping / throwing
+      p.x = Math.max(0, Math.min(W, p.x)); p.y = Math.max(0, Math.min(H - 1, p.y));
+      rocketBoom(r, p); return;
+    }
+    if (solid(r, p.x, p.y) || hitElf(r, p.x, p.y, p.owner)) { rocketBoom(r, p); return; }
+  }
+}
+
+function spawnBullet(r, kind, x, y, ang, speed, o) {  r.proj.push(Object.assign({ id: ++r.pid, k: kind, x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, age: 0, dist: 0, maxDist: 2400, owner: -1, dmg: 10, kb: 100, cr: 6, mult: 1 }, o));
 }
 
 function doFire(r, m) {
@@ -764,6 +815,7 @@ function doFire(r, m) {
   if (w === 'mortar' && ammo.mortar <= 0) return;
   if (w === 'grenade' && ammo.grenade <= 0) return;
   if (w === 'drones' && ammo.drones <= 0) return;
+  if (w === 'bazooka' && ((ammo.bazooka | 0) <= 0 || !dc.bazooka)) return;   // Heavy only, 3 per match
   if ((w === 'grapple' || w === 'wall' || w === 'dash') && ((ammo[w] | 0) <= 0 || (r.tool[w] | 0) >= (w === 'grapple' ? 2 : 1))) return;
   e.weapon = w;
   const aimRad = (Math.max(-85, Math.min(85, e.aim)) * Math.PI) / 180;
@@ -773,7 +825,7 @@ function doFire(r, m) {
   const p = Math.max(0, Math.min(1, +m.p || 0));
   let endsTurn = true;
   r.touched = true; sq.afk = 0;
-  osay(r, sq, { airstrike: 'airstrike', flask: 'flask', teleport: 'tele', grenade: 'nade', drones: 'drones', grapple: 'tool', wall: 'tool', dash: 'tool' }[w] || 'fire', true);
+  osay(r, sq, { airstrike: 'airstrike', flask: 'flask', teleport: 'tele', grenade: 'nade', drones: 'drones', bazooka: 'bazooka', grapple: 'tool', wall: 'tool', dash: 'tool' }[w] || 'fire', true);
 
   if (w === 'rifle') {
     spawnBullet(r, 'mint', ox, oy, ang, 1500, { owner: e.id, dmg: 28, kb: 380, cr: 9, fx: 'mint', fall: [450, 1400, 0.6] });
@@ -803,6 +855,11 @@ function doFire(r, m) {
     ammo.mortar--;
     const v = (150 + p * 900) * (hc ? 1.1 : 1);
     spawnBullet(r, 'mortar', ox, oy, ang, v, { owner: e.id, big: dc.heavyShell ? 1 : 0 });
+    ev(r, { k: 'shot', w, x: e.x, y: e.y - 18, a: ang, f: e.face, id: e.id });
+  } else if (w === 'bazooka') {
+    ammo.bazooka--;
+    const v = ROCKET.V0 + p * ROCKET.VP;
+    spawnBullet(r, 'rocket', ox, oy, ang, v, { owner: e.id, maxDist: 1e9, ph: 'boost', pt: 0, aim: ang });
     ev(r, { k: 'shot', w, x: e.x, y: e.y - 18, a: ang, f: e.face, id: e.id });
   } else if (w === 'teleport') {
     ammo.teleport--;
@@ -997,6 +1054,7 @@ function stepProj(r) {
     p.age += DT;
     if (p.k === 'nade') { stepNade(r, p); if (!p.dead) out.push(p); continue; }
     if (p.k === 'drone') { stepDrone(r, p); if (!p.dead) out.push(p); continue; }
+    if (p.k === 'rocket') { stepRocket(r, p); if (!p.dead) out.push(p); continue; }
     let alive = true;
     if (p.k === 'mortar' || p.k === 'snow') { p.vx += r.wind * 15 * DT; p.vy += SHELL_GRAV * DT; }
     if (p.k === 'gift') p.vy += 700 * DT;
@@ -1360,7 +1418,7 @@ function handle(ws, m) {
         if (m.l || m.r) r.touched = true;
         if (!grace) act.aim = a;
         act.pow = Math.max(0, Math.min(1, +m.p || 0));
-        if (WEAPONS.includes(m.w) && !r.shotLock) act.weapon = m.w;
+        if (WEAPONS.includes(m.w) && !r.shotLock && (m.w !== 'bazooka' || DOCT[r.squads[act.sq].doctrine].bazooka)) act.weapon = m.w;
       } else act.pow = 0;
     } else if (m.t === 'jump' && (r.phase === 'turn' || r.phase === 'retreat')) {
       const dc = DOCT[r.squads[act.sq].doctrine];
@@ -1406,5 +1464,5 @@ setInterval(() => {
 if (require.main === module) {
   server.listen(PORT, () => console.log('Jingle Shells listening on http://localhost:' + PORT));
 }
-module.exports = { server, rooms, _t: { startGame, tickRoom, doFire, handle, stepElf, DOCT, solid, canStand, kill, hurt, snapshot, hostGone, quitRoom, leave, roomSpans, spansOf, bcast,
+module.exports = { server, rooms, _t: { startGame, tickRoom, doFire, handle, stepElf, DOCT, solid, canStand, kill, hurt, snapshot, hostGone, quitRoom, leave, roomSpans, spansOf, bcast, explode, crater, ROCKET,
   W, H, WATER, genTerrain, escapeSet, escapeOk, caveExits, cavesOk, MV, CAVE_H, CAVE_DROP } };
