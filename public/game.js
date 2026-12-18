@@ -13,8 +13,10 @@ const DOCS = {
   heavy: ['Gingerbread Heavy', '125 HP, 20% less knockback, 10 mortar shells with a bigger blast. Tool (T): Snow Wall, drop a packed-snow wall in front of you. Weapon (B): Bazooka, 3 rockets that loop-the-loop before a huge crater.'],
   bruiser: ['Sugar-Rush Bruiser', '+30% melee/shotgun damage, double jump. Tool (T): Sugar Dash, barrel forward and send enemies flying.'],
   command: ['North Pole High Command', '3 sleigh airstrikes. With a live Officer each drops 7 bombs in a tight line, plus an aim and velocity bonus.'],
+  intel: ['Polar Intelligence', 'Agents in suits and shades. SATELLITE x2 (key 6): red + green lasers drill shafts, no sleigh strike. NEURALIZER x2 (N): send an enemy back to spawn. MINES x3 (T).'],
 };
-const TOOLS = { tinsel: ['grapple', 'Tinsel Grapple'], heavy: ['wall', 'Snow Wall'], bruiser: ['dash', 'Sugar Dash'] };
+const TOOLS = { tinsel: ['grapple', 'Tinsel Grapple'], heavy: ['wall', 'Snow Wall'], bruiser: ['dash', 'Sugar Dash'], intel: ['mine', 'Pressure Mine'] };
+const SAT_HW = 8;   // mirror of the server's SAT.HW: half width of the drilled shaft (16px total)
 const WEAPONS = [
   ['rifle', 'Candy Cane Rifle'], ['pistol', 'Gingerbread Pistol'], ['mortar', 'Fruitcake Mortar'],
   ['shotgun', 'Chestnut Shotgun'], ['uppercut', 'Mistletoe Uppercut'],
@@ -23,7 +25,10 @@ const WEAPONS = [
 ];
 const BAZ = ['bazooka', 'Gingerbread Bazooka'];                 // Heavy only, key B, 3 per match
 const CHARGED = { mortar: 1, teleport: 1, grenade: 1, bazooka: 1 };
-const CLICKFIRE = { airstrike: 1, drones: 1 };
+const CLICKFIRE = { airstrike: 1, drones: 1, satellite: 1 };
+// click-to-target satellite: (x1) red first, then green; then the strike is sent
+let sat1 = null, satBusy = -9;
+let satFx = { t0: -9, x1: 0, x2: 0 }, beams = [], neuFx = [], mineSeen = {};
 
 // ---------- audio (all synthesis lives in public/audio.js) ----------
 const AUD = window.AudioMod;
@@ -89,7 +94,7 @@ function refreshPickers() {
   document.querySelectorAll('.doc').forEach(d => d.classList.toggle('sel', d.dataset.d === selDoc));
   document.querySelectorAll('.mp').forEach(d => d.classList.toggle('sel', d.dataset.m === selMap));
   document.querySelectorAll('.al').forEach(d => d.classList.toggle('sel', d.dataset.s === selSide));
-  const g = Art.elfPreview(selColor, 1, selDoc), p = Art.elfPreview(selColor, 0, selDoc);
+  const g = Art.elfPreview(selColor, 1, selDoc, selSide), p = Art.elfPreview(selColor, 0, selDoc, selSide);
   document.querySelectorAll('.pvGen').forEach(i => i.src = g); document.querySelectorAll('.pvPvt').forEach(i => i.src = p);
 }
 // ---------- allegiance & flags ----------
@@ -258,8 +263,20 @@ function gcarve(cx, cy, r) {
   }
 }
 const gsolid = (x, y) => { x = Math.floor(x); y = Math.floor(y); return x >= 0 && x < W && y >= 0 && y < H && grid[y * W + x] === 1; };
+// the satellite shaft on the terrain canvas: the union of the server's carve() discs down column x,
+// so the visible snow matches the grid the client just carved (no floating terrain over a hole)
+function carveShaftCanvas(cx, y1) {
+  if (!tctx) return;
+  const x0 = Math.round(cx), rows = Math.min(H - 1, y1 + SAT_HW);
+  for (let y = 0; y <= rows; y++) {
+    let hw = -1;
+    for (let c = 0; c <= y1; c += 4) { const dy = y - c; if (dy < -SAT_HW || dy > SAT_HW) continue; const d = Math.floor(Math.sqrt(SAT_HW * SAT_HW - dy * dy)); if (d > hw) hw = d; }
+    if (hw >= 0) tctx.clearRect(x0 - hw, y, hw * 2 + 1, 1);
+  }
+}
 function startGame(m) {
   G = m; snap = null; elves = []; particles = []; fireballs = []; floaters = [];
+  beams = []; neuFx = []; mineSeen = {}; sat1 = null; satFx = { t0: -9, x1: 0, x2: 0 };
   if (m.W && m.H) { W = m.W; H = m.H; WATER = m.WATER; ART.setWorld(W, H, WATER); }
   grid = new Uint8Array(W * H);
   for (let x = 0; x < W; x++) { const c = m.spans[x]; for (let i = 0; i < c.length; i += 2) for (let y = c[i]; y < c[i + 1]; y++) grid[y * W + x] = 1; }
@@ -282,20 +299,32 @@ function setWeapon(w) {
   if (snap && snap.lock) return;
   if (w === 'bazooka' && (!G || G.squads[mySq()].doctrine !== 'heavy')) return;
   if (ammoOf(w) === 0) return;
-  if (w === 'airstrike' && !snap.sq[mySq()].off) return;
+  if ((w === 'airstrike' || w === 'satellite') && !snap.sq[mySq()].off) return;   // needs the live General
+  if (curW !== w) sat1 = null;
   curW = w;
 }
 function ammoOf(w) { const q = snap && snap.sq[mySq()]; if (!q) return 0; return q.ammo[w] === undefined ? Infinity : q.ammo[w]; }
 
+// the bar for the squad's doctrine: intel swaps the sleigh strike for the satellite (same slot, key 6)
+// and adds the neuralizer (N); heavy gets the bazooka (B); the doctrine tool is always last (T)
+function weaponBar(my0) {
+  const doc = my0 >= 0 && G ? G.squads[my0].doctrine : null, out = [];
+  for (const w of WEAPONS) {
+    if (w[0] === 'airstrike' && doc === 'intel') { out.push(['satellite', 'Orbital Satellite']); continue; }
+    out.push(w);
+  }
+  if (doc === 'heavy') out.push(BAZ);
+  if (doc === 'intel') out.push(['neuralizer', 'Neuralizer']);
+  const tl = doc && TOOLS[doc];
+  if (tl) out.push(tl);
+  return out.map((w, i) => [w[0], w[1], i < 10 ? String((i + 1) % 10) : (tl && w[0] === tl[0] ? 'T' : w[0] === 'neuralizer' ? 'N' : 'B')]);
+}
 function buildHud() {
   $('squads').innerHTML = G.squads.map((q, i) => '<div class="sq" id="sq' + i + '" style="border-color:' + COLORS[q.color] + '"><b>' + esc(q.name) + '</b> <span class="rg">' + Art.TEAM_NAMES[q.color].toUpperCase() + '</span><small>' + DOCS[q.doctrine][0] + '</small><div class="bar"><i></i></div></div>').join('');
   G.squads.forEach((q, i) => { const el = $('sq' + i), b = el && el.querySelector('b'); if (b) b.insertAdjacentElement('afterbegin', flagEl(q.side, 2)); });
-  const my0 = mySq(), tl = my0 >= 0 && TOOLS[G.squads[my0].doctrine], list = WEAPONS.slice();
-  if (my0 >= 0 && G.squads[my0].doctrine === 'heavy') list.push(BAZ);   // bazooka: Heavy only
-  if (tl) list.push(tl);
-  $('weapons').innerHTML = list.map((w, i) => {
-    const key = i < 10 ? String((i + 1) % 10) : (tl && w[0] === tl[0] ? 'T' : 'B');
-    return '<div class="wp" data-w="' + w[0] + '"><em>' + key + '</em><img src="' + Art.weaponIcon(w[0]) + '"><span class="nm">' + w[1].split(' ').slice(-1)[0] + '</span><span class="n"></span></div>';
+  const my0 = mySq(), list = weaponBar(my0);
+  $('weapons').innerHTML = list.map(w => {
+    return '<div class="wp" data-w="' + w[0] + '" data-k="' + w[2] + '"><em>' + w[2] + '</em><img src="' + Art.weaponIcon(w[0]) + '"><span class="nm">' + w[1].split(' ').slice(-1)[0] + '</span><span class="n"></span></div>';
   }).join('');
   document.querySelectorAll('.wp').forEach(d => d.onclick = () => { if (isMyTurn()) setWeapon(d.dataset.w); });
   // squad roster: shows my elves, and lets me choose who acts before I move/aim/fire
@@ -326,6 +355,8 @@ function onSnap(s) {
     r.hp = e.hp; r.t = e;
   }
   for (const v of s.ev) handleEv(v);
+  if (s.mn) for (const m of s.mn) { const p = mineSeen[m[0]]; if (p === 0 && m[4]) SFX.mineArm(); mineSeen[m[0]] = m[4]; }
+  if (s.act !== prevAct) { sat1 = null; }
   if (s.act !== prevAct && isMyTurn()) { aim = s.el[s.act].a; power = 0; charging = false; curW = 'rifle'; overview = false; }
   if (snap.lock) curW = snap.lock;
   updateHud();
@@ -416,6 +447,24 @@ function handleEv(v) {
     case 'grap': ropes.push({ x1: v.x1, y1: v.y1, x2: v.x2, y2: v.y2, t: 0.35, hit: v.hit }); SFX.ping(); if (v.hit) snowFx(v.x2, v.y2, 8, '#ffd23f'); else pow(v.x2, v.y2, 'MISSED!', '#ff9a9a'); break;
     case 'dash': SFX.jump(); snowFx(v.x, v.y - 10, 14, '#fff'); pow(v.x, v.y - 44, 'CHARGE!', '#2a9d4b'); break;
     case 'snowpop': snowFx(v.x, v.y, 10); break;
+    // ---- Polar Intelligence ----
+    case 'sat': satFx = { t0: clock, x1: v.x1, x2: v.x2 }; SFX.satellite(); break;
+    case 'beam':
+      SFX.laser(v.col); shake = Math.max(shake, 4);
+      beams.push({ col: v.col, x: v.x, y1: v.y1, t: 0, max: 0.45 });
+      if (v.y1 > 0) {   // the shaft is carved on the server: mirror it exactly here (same capsule, SAT.HW)
+        for (let y = 0; y <= v.y1; y += 4) gcarve(v.x, y, SAT_HW);
+        carveShaftCanvas(v.x, v.y1);
+      }
+      break;
+    case 'mine': SFX.mineSet(); pow(v.x, v.y - 22, '-1 MINE', '#ffd23f'); break;
+    case 'neural':
+      SFX.neural();
+      neuFx.push({ x1: v.x1, y1: v.y1, x2: v.x2, y2: v.y2, t: 0, max: 0.45 });
+      neuFx.push({ swirl: 1, x: v.x1, y: v.y1, t: 0, max: 0.9 });
+      if (v.hit) { neuFx.push({ swirl: 1, x: v.tx, y: v.ty, t: 0, max: 0.9 }); pow(v.tx, v.ty - 46, 'WHO ARE YOU?', '#8ff0ff'); }
+      if (v.fizz) pow(v.x2, v.y2 - 30, 'NOWHERE TO GO', '#ff9a9a');
+      break;
     case 'turn': SFX.turn(); showBanner(v); break;
     case 'drop': SFX.drop(); break;
   }
@@ -448,13 +497,16 @@ function updateHud() {
   const ph = document.querySelector('#pick .ph'); if (ph) ph.textContent = !mine.some(e => e.al) ? 'ELIMINATED - SPECTATING' : cp ? 'CHOOSE ELF (Q/E)' : 'SQUAD';
   document.querySelectorAll('#pick .pk').forEach((d, i) => { const e = mine[i]; if (!e) return; d.classList.toggle('dead', !e.al); d.classList.toggle('act', snap.act === e.id); d.classList.toggle('can', cp && !!e.al && snap.act !== e.id); d.querySelector('em').textContent = e.al ? e.hp : ''; d.querySelector('i').style.width = e.al ? (100 * e.hp / e.mh) + '%' : '0'; });
   document.querySelectorAll('.wp').forEach(d => {
-    const w = d.dataset.w, a = ammoOf(w);
+    const w = d.dataset.w, a = ammoOf(w), noOff = (w === 'airstrike' || w === 'satellite') && !snap.sq[my].off;
     d.classList.toggle('sel', w === curW);
-    d.classList.toggle('off', a === 0 || (w === 'airstrike' && !snap.sq[my].off) || !isMyTurn());
-    d.querySelector('.n').textContent = a === Infinity ? '' : (w === 'airstrike' && !snap.sq[my].off ? 'NO OFFICER' : 'x' + a);
+    d.classList.toggle('off', a === 0 || noOff || !isMyTurn());
+    d.classList.toggle('gone', (w === 'airstrike' || w === 'satellite') && a === 0);   // not owned: no slot
+    d.querySelector('.n').textContent = a === Infinity ? '' : (noOff ? 'NO OFFICER' : 'x' + a);
   });
   $('specTag').classList.toggle('hidden', !spectating());
-  $('targetHint').style.visibility = isMyTurn() && CLICKFIRE[snap.lock || curW] ? 'visible' : 'hidden';
+  const hw = snap.lock || curW;
+  $('targetHint').style.visibility = isMyTurn() && CLICKFIRE[hw] ? 'visible' : 'hidden';
+  $('targetHint').textContent = hw === 'satellite' ? (sat1 == null ? 'CLICK RED TARGET' : 'CLICK RED TARGET, THEN GREEN (ENTER = AUTO)') : 'CLICK THE MAP TO TARGET';
 }
 
 // ---------- input ----------
@@ -466,6 +518,19 @@ function sendInput() {
   if (s !== lastIn || now - lastSend > 400) { send(m); lastIn = s; lastSend = now; }
 }
 function fire(x, y) { if (!isMyTurn()) return; send({ t: 'fire', w: snap.lock || curW, p: power, a: Math.round(aim), x, y }); power = 0; charging = false; }
+// satellite: same clamp the server applies, red target first, then green (default x2 when auto-fired)
+const satClamp = x => Math.max(30, Math.min(W - 30, Math.round(x)));
+function satSend(x2) {
+  if (sat1 == null || clock - satBusy < 2) return;
+  const m = { t: 'fire', w: 'satellite', x: sat1 };
+  if (x2 != null) m.x2 = satClamp(x2);
+  send(m); satBusy = clock; sat1 = null; power = 0; charging = false;
+}
+function satClick(x) {
+  if (clock - satBusy < 2) return;
+  const v = satClamp(x);
+  if (sat1 == null) sat1 = v; else satSend(v);
+}
 window.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT') return;
   if (briefOpen()) return;
@@ -478,12 +543,16 @@ window.addEventListener('keydown', e => {
   if (k === 'tab' || k === 'z') { if (!e.repeat) overview = !overview; }
   if (k === 'c') lookKey = true;
   if (/^f[1-4]$/.test(k)) { e.preventDefault(); if (!e.repeat) send({ t: 'taunt', n: +k[1] - 1 }); }
+  // satellite confirm: Enter/Space with only the red target placed fires, the server picks the second beam
+  if (!e.repeat && (k === 'enter' || k === ' ') && sat1 != null && isMyTurn() && (snap.lock || curW) === 'satellite') { e.preventDefault(); satSend(); return; }
+  if (k === 'escape' && sat1 != null) { sat1 = null; return; }
   if ((k === 'w' || k === 'enter') && !e.repeat && myActive()) { const d = (keys['d'] || keys['arrowright'] ? 1 : 0) - (keys['a'] || keys['arrowleft'] ? 1 : 0); send({ t: 'jump', d }); }
   if (k === 'backspace') { e.preventDefault(); if (!e.repeat && myActive()) send({ t: 'jump', b: 1 }); }
   if (k === 't' && !e.repeat && isMyTurn()) { const tl = TOOLS[G.squads[mySq()].doctrine]; if (tl) setWeapon(tl[0]); }
   if (k === 'b' && !e.repeat && isMyTurn()) setWeapon('bazooka');   // Heavy only; ignored otherwise
+  if (k === 'n' && !e.repeat && isMyTurn()) setWeapon('neuralizer');   // Intel only; ammoOf gates it
   if ((k === 'q' || k === 'e') && !e.repeat) pickDelta(k === 'q' ? -1 : 1);
-  if (/^[0-9]$/.test(k) && isMyTurn()) { const i = k === '0' ? 9 : +k - 1; if (WEAPONS[i]) setWeapon(WEAPONS[i][0]); }
+  if (/^[0-9]$/.test(k) && isMyTurn()) { const d = document.querySelector('#weapons .wp[data-k="' + k + '"]'); if (d) setWeapon(d.dataset.w); }
   if ((k === '=' || k === '+') && !e.repeat) setZoom(1); if (k === '-' && !e.repeat) setZoom(-1);
   if (k === ' ' && !e.repeat && isMyTurn()) {
     const w = snap.lock || curW; if (CLICKFIRE[w]) return;
@@ -493,7 +562,12 @@ window.addEventListener('keydown', e => {
 window.addEventListener('keyup', e => { const k = e.key.toLowerCase(); keys[k] = false; if (k === 'c') lookKey = false; if (k === ' ' && charging) { charging = false; fire(); } });
 function toWorld(e) { const r = cv.getBoundingClientRect(), sx = (e.clientX - r.left) * cv.width / r.width, sy = (e.clientY - r.top) * cv.height / r.height; return { x: cam.x + sx / cam.z, y: cam.y + sy / cam.z }; }
 cv.addEventListener('mousemove', e => { mouse = toWorld(e); });
-cv.addEventListener('mousedown', e => { audio(); if (!G || !isMyTurn()) return; mouse = toWorld(e); if (CLICKFIRE[snap.lock || curW]) fire(mouse.x, mouse.y); });
+cv.addEventListener('mousedown', e => {
+  audio(); if (!G || !isMyTurn()) return; mouse = toWorld(e);
+  const w = snap.lock || curW;
+  if (w === 'satellite') { satClick(mouse.x); return; }
+  if (CLICKFIRE[w]) fire(mouse.x, mouse.y);
+});
 cv.addEventListener('wheel', e => { if (G) { e.preventDefault(); setZoom(e.deltaY < 0 ? 1 : -1); } }, { passive: false });
 
 // ---------- prediction ----------
@@ -521,7 +595,7 @@ function updateCam(dt) {
     const air = snap.sl || snap.pr.some(p => p[0] === 'gift');
     const proj = snap.pr.find(p => p[0] === 'mortar' || p[0] === 'snow' || p[0] === 'rocket') || snap.pr[0];
     landing = null;
-    if (overview || air || (isMyTurn() && (curW === 'airstrike' || curW === 'drones'))) { tz = zMin; tx = W / 2; ty = H / 2; }
+    if (overview || air || snap.sat || (isMyTurn() && (curW === 'airstrike' || curW === 'drones' || curW === 'satellite'))) { tz = zMin; tx = W / 2; ty = H / 2; }
     else if (lookKey && (isMyTurn() || spectating())) { tx = mouse.x; ty = mouse.y; rate = 6; tz = zNear * 0.8; }
     else if (isMyTurn() && (curW === 'mortar' || curW === 'teleport' || curW === 'bazooka') && power > 0 && act && act.t && act.t.al) {
       const pr = predictShot(act, power); landing = pr; const ex = pr.end[0], ey = Math.min(pr.end[1], curWL);
@@ -568,7 +642,15 @@ function drawElfFull(i, r, t) {
   const moving = r.mv > 0, frame = !te.g ? 2 : (moving ? (Math.floor(t * 9) % 2) : 0);
   const bob = te.g && !moving ? (Math.sin(t * 3 + r.wob) > 0.7 ? -1 : 0) : 0;
   const team = r.hurt > 0 && Math.floor(r.hurt * 16) % 2 ? 'flash' : q.color;
-  Art.drawElfBody(ctx, r.x, r.y, te.f, team, idx === 0 ? 1 : 0, q.doctrine, frame, bob);
+  Art.drawElfBody(ctx, r.x, r.y, te.f, team, idx === 0 ? 1 : 0, q.doctrine, frame, bob, q.side);
+  // dazed by the neuralizer: comic little stars orbiting the head
+  if (te.dz) {
+    for (let k = 0; k < 3; k++) {
+      const a = t * 5 + k * 2.1, sx = Math.round(r.x + Math.cos(a) * 11), sy = Math.round(r.y - 54 + Math.sin(a) * 3);
+      ctx.fillStyle = '#0c1130'; ctx.fillRect(sx - 2, sy - 1, 5, 3); ctx.fillRect(sx - 1, sy - 3, 3, 7);
+      ctx.fillStyle = k % 2 ? '#ffffff' : '#8ff0ff'; ctx.fillRect(sx - 1, sy, 3, 1); ctx.fillRect(sx, sy - 2, 1, 5);
+    }
+  }
   const ar = Math.max(-85, Math.min(85, te.a)) * Math.PI / 180;
   if (isAct && snap.ph !== 'over') {
     if (r.punch > 0 || te.w === 'uppercut') {
@@ -657,6 +739,22 @@ function drawAimAssist(i, r, t) {
     for (let k = -nn; k <= nn; k++) { const x = Math.max(20, Math.min(W - 20, tx0 + k * sp)); for (let y = 190; y < curWL; y += 14) { ctx.fillStyle = 'rgba(255,90,90,.7)'; ctx.fillRect(Math.round(x) - 1, y, 2, 6); } ctx.fillStyle = '#ff5050'; ctx.fillRect(Math.round(x) - 6, 180, 12, 3); }
     text('TARGET', tx0, 168, '#ffd23f', 12);
   }
+  if (w === 'satellite') {
+    const xm = satClamp(mouse.x);
+    // vertical reticle lines from the sky down to the ground, red for the first shaft, green for the second
+    const line = (x, col) => { for (let y = 30; y < curWL; y += 16) { ctx.fillStyle = col; ctx.fillRect(Math.round(x) - 1, y, 2, 9); } };
+    if (sat1 != null) { line(sat1, 'rgba(255,70,70,.85)'); ctx.fillStyle = '#ff5050'; ctx.fillRect(sat1 - 7, 16, 14, 3); text('RED', sat1, curWL - 8, '#ff8a8a', 11); }
+    line(xm, sat1 != null ? 'rgba(70,255,130,.85)' : 'rgba(255,70,70,.85)');
+    ctx.fillStyle = sat1 != null ? '#4dff86' : '#ff5050'; ctx.fillRect(xm - 7, 16, 14, 3);
+    text(sat1 != null ? 'GREEN' : 'RED', xm, curWL - 8, sat1 != null ? '#9dffbe' : '#ff8a8a', 11);
+    text('CLICK RED TARGET, THEN GREEN (ENTER = AUTO)', Math.round(cam.x + cv.width / cam.z / 2), Math.round(cam.y + 54 / cam.z + 40), '#ffd23f', 12);
+  }
+  if (w === 'neuralizer') {
+    let d = 24; for (; d < 600; d += 2) { const x = ox + dx * d, y = oy + dy * d; if (x < 0 || x > W || y > curWL || y < 0 || gsolid(x, y)) break; }
+    for (let k = 30; k < d; k += 6) { ctx.fillStyle = 'rgba(140,240,255,.75)'; ctx.fillRect(Math.round(ox + dx * k), Math.round(oy + dy * k), 2, 2); }
+    ctx.fillStyle = '#8ff0ff'; ctx.fillRect(Math.round(ox + dx * d) - 3, Math.round(oy + dy * d) - 3, 7, 7);
+    text('MIND WIPE', ox + dx * 90, oy + dy * 90 - 14, '#8ff0ff', 10);
+  }
 }
 function drawSnow(dt) {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -696,15 +794,30 @@ function frame(now) {
   ctx.imageSmoothingEnabled = false;
   if (terrain) ctx.drawImage(terrain, 0, 0);
   for (const p of props) if (p.alive) Art.drawProp(ctx, p, t);
+  if (snap && snap.mn) for (const m of snap.mn) {   // Polar Intelligence mines (own squad's are outlined)
+    const own = m[3] === mySq();
+    if (own) { ctx.strokeStyle = 'rgba(255,210,63,.8)'; ctx.lineWidth = 1; ctx.strokeRect(m[1] - 17, m[2] - 11, 34, 14); }
+    Art.drawMine(ctx, m[1], m[2], !!m[4], t);
+  }
   if (snap) {
     for (const r of elves) { if (!r || !r.t) continue; const k = Math.min(1, dt * 18); r.x += (r.t.x - r.x) * k; r.y += (r.t.y - r.y) * k; if (r.hurt > 0) r.hurt -= dt; if (r.mv > 0) r.mv -= dt; if (r.punch > 0) r.punch -= dt; r.kick *= Math.pow(.001, dt); }
     for (let i = 0; i < elves.length; i++) { const r = elves[i]; if (r && r.t && r.t.al) drawElfFull(i, r, t); }
+    if (snap.sat) {   // satellite descends from above the map, then drifts from the red column to the green one
+      const u = Math.max(0, clock - satFx.t0), k = Math.min(1, u / 1.0), e = 1 - Math.pow(1 - k, 3);
+      const sxw = satFx.x1 + (satFx.x2 - satFx.x1) * Math.min(1, Math.max(0, (u - 0.9) / 0.8));
+      Art.satellite(ctx, Math.round(sxw), Math.round(-250 + 380 * e), t);
+    }
     if (snap.sl) { Art.drawSleigh(ctx, snap.sl, t); if (Math.random() < .8) pix(snap.sl.x - snap.sl.d * 60, snap.sl.y + 10 + Math.random() * 12, -snap.sl.d * 20, 20, .8, ['#ffd23f', '#fff', '#ff9ad5'][Math.floor(Math.random() * 3)], 3, 50); }
     for (const c of snap.cr || []) Art.drawCrate(ctx, c[1], c[2], c[3], c[4], t);
     for (const rp of ropes) { rp.t -= dt; drawRope(rp.x1, rp.y1, rp.x2, rp.y2, rp.hit); } ropes = ropes.filter(rp => rp.t > 0);
     for (const p of snap.pr) { if (p[0] === 'rocket') { Art.rocketTrail(ctx, p[1], p[2], p[3], t, 2); if (Math.random() < .5) pix(p[1] - Math.cos(p[3]) * 14, p[2] - Math.sin(p[3]) * 14, (Math.random() - .5) * 30, (Math.random() - .5) * 30 - 10, .45, Math.random() < .5 ? '#cfd6e2' : '#ffb060', 3, -10); } Art.drawProj(ctx, p[0], p[1], p[2], p[3], t); if (p[0] === 'nade') Art.drawNadeFuse(ctx, p[1], p[2], p[5], t); if (p[0] === 'mint' && Math.random() < .6) pix(p[1], p[2], (Math.random() - .5) * 20, (Math.random() - .5) * 20, .25, Math.random() < .5 ? '#fff' : '#e03040', 2, 0); if (p[0] === 'drone' && Math.random() < .3) pix(p[1], p[2] + 6, (Math.random() - .5) * 10, 20, .3, '#ffd23f', 2, 0); if (p[0] === 'mortar' || p[0] === 'gift') { if (Math.random() < .8) pix(p[1], p[2], (Math.random() - .5) * 30, (Math.random() - .5) * 30, .5, Math.random() < .5 ? '#ff9a3a' : '#bbb', 3, -20); } if (p[0] === 'bullet') pix(p[1], p[2], 0, 0, .12, '#ffd23f', 2, 0); }
     if (isMyTurn() && elves[snap.act] && elves[snap.act].t.al) drawAimAssist(snap.act, elves[snap.act], t);
+    // satellite lasers and the neuralizer beam, over everything they cross
+    for (const b of beams) if (b.y1 > 0) { Art.laserBeam(ctx, b.x, 0, b.y1, b.col, t, 11); Art.laserImpact(ctx, b.x, b.y1, t, b.col); }
+    for (const n of neuFx) { if (n.swirl) Art.neuralSwirl(ctx, n.x, n.y, t); else Art.neuralBeam(ctx, n.x1, n.y1, n.x2, n.y2, t); }
   }
+  for (const b of beams) b.t += dt; beams = beams.filter(b => b.t < b.max);
+  for (const n of neuFx) n.t += dt; neuFx = neuFx.filter(n => n.t < n.max);
   Art.drawWater(ctx, t, curWL);
   for (const f of fireballs) { f.t += dt; drawFire(f); } fireballs = fireballs.filter(f => f.t < f.max);
   for (const p of particles) { p.life -= dt; p.vy += p.g * dt; p.x += p.vx * dt; p.y += p.vy * dt; ctx.globalAlpha = Math.min(1, p.life / p.max * 1.6); ctx.fillStyle = p.c; ctx.fillRect(Math.round(p.x), Math.round(p.y), p.s, p.s); }
@@ -737,5 +850,9 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__js = { world: () => ({ W, H, WATER }), get G() { return G; }, get snap() { return snap; }, get cam() { return cam; }, get power() { return power; }, get curW() { return curW; }, get aim() { return aim; }, get charging() { return charging; } };
+window.__js = { world: () => ({ W, H, WATER }), get G() { return G; }, get snap() { return snap; }, get cam() { return cam; }, get power() { return power; }, get curW() { return curW; }, get aim() { return aim; }, get charging() { return charging; },
+  // debug hooks (used by the intel client tests: terrain sync, satellite state)
+  gridAt: (x, y) => gsolid(x, y), gridCol: x => { let s = ''; for (let y = 0; y < H; y++) s += grid[y * W + x]; return s; },
+  get beams() { return beams; }, get satFx() { return satFx; }, get sat1() { return sat1; }, get neuFx() { return neuFx; },
+  get myDoc() { const i = mySq(); return i >= 0 && G ? G.squads[i].doctrine : null; } };
 })();

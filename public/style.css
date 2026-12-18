@@ -45,7 +45,7 @@ button:disabled{opacity:.35;cursor:default}
 .sw{width:42px;height:26px;border:1px solid #000;cursor:pointer;border-radius:2px}
 .sw.sel{outline:2px solid #fff;outline-offset:2px}
 .sw.used{opacity:.2;cursor:not-allowed}
-.doc{display:block;border:1px solid var(--line);background:var(--bg2);padding:8px 10px;margin:0 0 7px;cursor:pointer;font-size:12px;line-height:1.35;color:var(--dim);font-weight:400;border-left:3px solid var(--line);border-radius:2px}
+.doc{display:block;border:1px solid var(--line);background:var(--bg2);padding:6px 9px;margin:0 0 5px;cursor:pointer;font-size:12px;line-height:1.31;color:var(--dim);font-weight:400;border-left:3px solid var(--line);border-radius:2px}
 .doc b{display:block;color:var(--txt);letter-spacing:1px;font-size:12px;margin-bottom:2px;font-weight:700}
 .doc:hover{border-color:#47565c}
 .doc.sel{border-left-color:var(--red);background:#1f2427;color:#c4cbc6}
@@ -101,6 +101,7 @@ button:disabled{opacity:.35;cursor:default}
 .wp .n{display:block;color:#ffd23f;min-height:11px}
 .wp.sel{border-color:#ffd23f;background:#2d4a9a}
 .wp.off{opacity:.35}
+.wp.gone{display:none}
 #help{position:absolute;right:10px;bottom:30px;font-size:10px;color:#9fb4de;text-align:right;line-height:1.5;max-width:340px}
 #helpHint{position:absolute;right:10px;bottom:8px;font-size:10px;color:#9fb4de;letter-spacing:1px;opacity:.8}
 #helpHint.on{color:#ffd23f}
