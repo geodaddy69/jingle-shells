@@ -323,6 +323,119 @@ window.AudioMod = (function () {
   function fxDrop(ac, dest, t) { tone(ac, dest, t, 'sine', 900, 200, 0.5, 0.14); }
   function fxPing(ac, dest, t) { tone(ac, dest, t, 'sine', 2400, 1800, 0.12, 0.12); tone(ac, dest, t, 'sine', 3100, 2600, 0.1, 0.07, 0.03); }
   function fxDie(ac, dest, t) { tone(ac, dest, t, 'sawtooth', 500, 60, 0.5, 0.18); nz(ac, dest, t, 0.25, 0.12, 'lowpass', 1200, 200); }
+  // ---------- intel doctrine ----------
+  // orbital relay call-in: rising whine uplink, two radio chirps, tinsel shimmer on top
+  function fxSatellite(ac, dest, t) {
+    const o = ac.createOscillator(), g = ac.createGain(), bp = ac.createBiquadFilter();
+    bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 1.4;
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(320, t);
+    o.frequency.exponentialRampToValueAtTime(2100, t + 0.42);         // rising whine
+    o.frequency.exponentialRampToValueAtTime(1500, t + 0.62);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(0.16, t + 0.12);
+    g.gain.setValueAtTime(0.16, t + 0.46);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.66);
+    o.connect(bp); bp.connect(g); g.connect(dest); o.start(t); o.stop(t + 0.7);
+    tone(ac, dest, t, 'sine', 640, 1900, 0.3, 0.10, 0.02);            // body of the sweep
+    // radio chirps: two clipped bandpassed blips
+    nz(ac, dest, t, 0.05, 0.22, 'bandpass', 2200, 1500, 7, 0.46);
+    nz(ac, dest, t, 0.04, 0.20, 'bandpass', 2600, 1800, 9, 0.58);
+    tone(ac, dest, t, 'square', 1450, 1720, 0.045, 0.09, 0.46);
+    tone(ac, dest, t, 'square', 1780, 1520, 0.04, 0.08, 0.58);
+    // tinsel shimmer: bright bell cluster with a little glassy sparkle
+    const sf = [3100, 3720, 4180, 4650, 5240];
+    for (let i = 0; i < 10; i++) {
+      const f = sf[i % sf.length] * (i < 5 ? 1 : 1.19);
+      tone(ac, dest, t, 'sine', f, f * 0.99, 0.16 + (i % 3) * 0.05, 0.035, 0.30 + i * 0.045);
+    }
+    tone(ac, dest, t, 'triangle', 2400, 3600, 0.22, 0.05, 0.36);
+  }
+  // laser zap: red = higher sawtooth sweep, green = lower and wetter. Sizzle tail + a bass
+  // thump where it lands at ~0.34 s. Both finish inside ~0.7 s.
+  function fxLaser(ac, dest, t, col) {
+    const gr = col === 'green';
+    const f0 = gr ? 1180 : 1850, f1 = gr ? 150 : 230;
+    const o = ac.createOscillator(), g = ac.createGain(), lp = ac.createBiquadFilter();
+    o.type = 'sawtooth';
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(f1, t + 0.34);
+    lp.type = 'lowpass'; lp.Q.value = gr ? 8 : 5;
+    lp.frequency.setValueAtTime(gr ? 2400 : 4200, t);
+    lp.frequency.exponentialRampToValueAtTime(gr ? 700 : 1500, t + 0.34);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(gr ? 0.30 : 0.26, t + 0.008);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+    o.connect(lp); lp.connect(g); g.connect(dest); o.start(t); o.stop(t + 0.42);
+    // a second detuned voice: green gets a wetter, chorused body
+    const o2 = ac.createOscillator(), g2 = ac.createGain();
+    o2.type = gr ? 'triangle' : 'square';
+    o2.frequency.setValueAtTime(f0 * (gr ? 0.74 : 1.006), t);
+    o2.frequency.exponentialRampToValueAtTime(f1 * (gr ? 0.8 : 1.01), t + 0.3);
+    g2.gain.setValueAtTime(0.0001, t);
+    g2.gain.linearRampToValueAtTime(gr ? 0.15 : 0.07, t + 0.012);
+    g2.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+    o2.connect(g2); g2.connect(dest); o2.start(t); o2.stop(t + 0.34);
+    // sizzle tail
+    nz(ac, dest, t, 0.14, 0.30, 'highpass', 2600, 5200, 0);
+    nz(ac, dest, t, 0.42, 0.16, 'bandpass', gr ? 1500 : 3000, gr ? 600 : 1400, 1.2, 0.06);
+    nz(ac, dest, t, 0.30, 0.07, 'lowpass', 1800, 400, 0, 0.18);
+    // the hit: bass thump + crack
+    tone(ac, dest, t, 'sine', gr ? 96 : 110, 34, 0.26, 0.28, 0.34);
+    tone(ac, dest, t, 'triangle', gr ? 150 : 170, 48, 0.16, 0.18, 0.35);
+    nz(ac, dest, t, 0.09, 0.18, 'lowpass', 2200, 260, 0, 0.34);
+    nz(ac, dest, t, 0.05, 0.12, 'highpass', 2000, 900, 0, 0.34);
+  }
+  // memory-wipe gadget: 'zzzt', a warbling flash, then a quick 'fwoop' (~0.8 s)
+  function fxNeural(ac, dest, t) {
+    // zzzt: burst of bandpassed noise + a fast square flutter
+    nz(ac, dest, t, 0.10, 0.34, 'bandpass', 3400, 1800, 4);
+    nz(ac, dest, t, 0.05, 0.26, 'highpass', 2800, 5200);
+    const sq = ac.createOscillator(), sqg = ac.createGain();
+    sq.type = 'square'; sq.frequency.setValueAtTime(1800, t);
+    sq.frequency.exponentialRampToValueAtTime(600, t + 0.12);
+    sqg.gain.setValueAtTime(0.0001, t); sqg.gain.linearRampToValueAtTime(0.10, t + 0.006);
+    sqg.gain.exponentialRampToValueAtTime(0.0001, t + 0.14);
+    sq.connect(sqg); sqg.connect(dest); sq.start(t); sq.stop(t + 0.16);
+    // warbling flash: sine with a fast vibrato, brightening then dimming
+    const o = ac.createOscillator(), g = ac.createGain(), lfo = ac.createOscillator(), lg = ac.createGain();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(1050, t + 0.06);
+    o.frequency.exponentialRampToValueAtTime(1650, t + 0.30);
+    o.frequency.exponentialRampToValueAtTime(900, t + 0.52);
+    lfo.type = 'sine'; lfo.frequency.setValueAtTime(26, t); lfo.frequency.linearRampToValueAtTime(13, t + 0.5);
+    lg.gain.value = 220; lfo.connect(lg); lg.connect(o.frequency);
+    g.gain.setValueAtTime(0.0001, t + 0.06);
+    g.gain.linearRampToValueAtTime(0.16, t + 0.14);
+    g.gain.setValueAtTime(0.16, t + 0.34);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.56);
+    o.connect(g); g.connect(dest); o.start(t + 0.06); o.stop(t + 0.6);
+    lfo.start(t); lfo.stop(t + 0.6);
+    tone(ac, dest, t, 'triangle', 2400, 3100, 0.2, 0.05, 0.1);
+    // fwoop: the memory going away
+    const f = ac.createOscillator(), fg = ac.createGain(), lp = ac.createBiquadFilter();
+    f.type = 'sine'; f.frequency.setValueAtTime(760, t + 0.52);
+    f.frequency.exponentialRampToValueAtTime(120, t + 0.78);
+    lp.type = 'lowpass'; lp.frequency.setValueAtTime(2000, t + 0.52); lp.frequency.exponentialRampToValueAtTime(400, t + 0.8);
+    fg.gain.setValueAtTime(0.0001, t + 0.52);
+    fg.gain.linearRampToValueAtTime(0.20, t + 0.56);
+    fg.gain.exponentialRampToValueAtTime(0.0001, t + 0.8);
+    f.connect(lp); lp.connect(fg); fg.connect(dest); f.start(t + 0.52); f.stop(t + 0.82);
+    nz(ac, dest, t, 0.22, 0.07, 'bandpass', 900, 300, 1.1, 0.56);
+  }
+  // mine placed: a click then two beeps
+  function fxMineSet(ac, dest, t) {
+    nz(ac, dest, t, 0.016, 0.34, 'highpass', 3200, 2000);
+    tone(ac, dest, t, 'sine', 280, 160, 0.06, 0.12);
+    tone(ac, dest, t, 'square', 1250, 1250, 0.055, 0.11, 0.13);
+    tone(ac, dest, t, 'square', 1250, 1250, 0.055, 0.11, 0.29);
+  }
+  // mine armed: one high beep
+  function fxMineArm(ac, dest, t) {
+    tone(ac, dest, t, 'sine', 1980, 1980, 0.13, 0.20);
+    tone(ac, dest, t, 'sine', 2960, 2960, 0.09, 0.07, 0.01);
+    nz(ac, dest, t, 0.02, 0.12, 'highpass', 4000, 6000);
+  }
 
   // ---------- elf yells: small, high, comic ----------
   const YELLS = {
@@ -362,6 +475,9 @@ window.AudioMod = (function () {
     grenade: fxGrenade, drone: fxDrone, boomBig: fxBoom, boomHuge: fxBoomHuge, tinnitus: fxTinnitus, boomSmall: fxBoom, crater: fxCrater,
     hit: fxHit, dmg: fxDmg, jump: fxJump, splash: fxSplash, bells: fxBells, punch: fxPunch,
     heal: fxHeal, tp: fxTp, turn: fxTurn, drop: fxDrop, ping: fxPing, die: fxDie,
+    satellite: fxSatellite, laserRed: function (ac, dest, t) { fxLaser(ac, dest, t, 'red'); },
+    laserGreen: function (ac, dest, t) { fxLaser(ac, dest, t, 'green'); },
+    neural: fxNeural, mineSet: fxMineSet, mineArm: fxMineArm,
   };
   const RENDER_ARG = { boomBig: 60, boomSmall: 40 };
   ['scream', 'fall', 'yipe', 'oof'].forEach(function (k) {
@@ -547,6 +663,12 @@ window.AudioMod = (function () {
     turn: function () { play('turn'); },
     drop: function () { play('drop'); },
     ping: function () { play('ping'); },
+    // intel doctrine: orbital call-in, laser (col 'red'|'green'), memory wipe, mine set/arm
+    satellite: function () { play('satellite'); },
+    laser: function (col) { play(col === 'green' ? 'laserGreen' : 'laserRed'); },
+    neural: function () { play('neural'); },
+    mineSet: function () { play('mineSet'); },
+    mineArm: function () { play('mineArm'); },
     kit: function () { play('kit'); dbg.kit++; },
   };
 

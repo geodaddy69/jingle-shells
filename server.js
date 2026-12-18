@@ -20,10 +20,13 @@ const DOCT = {
   heavy:   { hp: 125, speed: 1,    jump: -420, kbIn: 0.8, out: 1,   teleports: 2, strikes: 1, dj: false, mortars: 10, tool: 'wall',    toolN: 3, heavyShell: true, bazooka: 3 },
   bruiser: { hp: 100, speed: 1,    jump: -420, kbIn: 1,   out: 1.3, teleports: 2, strikes: 1, dj: true,  mortars: 7,  tool: 'dash',    toolN: 4 },
   command: { hp: 100, speed: 1,    jump: -420, kbIn: 1,   out: 1,   teleports: 2, strikes: 3, dj: false, mortars: 7,  tool: null,      toolN: 0 },
+  // Polar Intelligence: agents in suits, no sleigh strike at all. The satellite replaces it and, like
+  // the sleigh strike, needs a living General (elf idx 0): lose him and the sky goes quiet.
+  intel:   { hp: 100, speed: 1,    jump: -420, kbIn: 1,   out: 1,   teleports: 2, strikes: 0, dj: false, mortars: 7,  tool: 'mine',    toolN: 3, satellite: 2, neuralizer: 2 },
 };
 const WALK_PX = 600;          // walking budget per turn (x speed multiplier); retreat after firing is free
 const HOP_COST = 45;
-const WEAPONS = ['rifle', 'pistol', 'mortar', 'shotgun', 'uppercut', 'airstrike', 'flask', 'teleport', 'grenade', 'drones', 'bazooka', 'grapple', 'wall', 'dash'];
+const WEAPONS = ['rifle', 'pistol', 'mortar', 'shotgun', 'uppercut', 'airstrike', 'flask', 'teleport', 'grenade', 'drones', 'bazooka', 'grapple', 'wall', 'dash', 'satellite', 'neuralizer', 'mine'];
 const NAMES = ['Twinkle', 'Nibbles', 'Bernard', 'Pip', 'Jangle', 'Sprocket', 'Figgy', 'Noodle', 'Tinsel', 'Bobble', 'Cinnamon', 'Mince', 'Wonky', 'Gizmo', 'Snickers', 'Pudding', 'Sprout', 'Holly', 'Crumpet', 'Fizz', 'Binky', 'Toffee', 'Zazzle', 'Dingle'];
 const LINES = {
   airstrike: ['SANTA, YOU BEAUTIFUL BASTARD!', 'RELEASE THE REINDEER!', 'CHRISTMAS DELIVERY, EXPRESS!', 'HE\'S MAKING A LIST. AND CHECKING IT TWICE.'],
@@ -32,6 +35,9 @@ const LINES = {
   nade: ['BAUBLES OUT! MIND THE GLASS!', 'DECK THE HALLS WITH BOUGHS OF HOLLY... AND SHRAPNEL!', 'ORNAMENT OUT! EVERYONE DOWN!', 'FRAGILE! THIS WAY UP! BOOM!'],
   drones: ['THEY\'RE WATCHING. THEY\'RE ALWAYS WATCHING.', 'DEPLOY THE SURVEILLANCE ELVES!', 'RELEASE THE SHELF ELVES!', 'FLY, MY PRETTIES. FLY.'],
   bazooka: ['DEPLOY THE BIG ONE!', 'FIRE IN THE HOLE! MY EARS!', 'THIS ONE LOOPS! HOLD YOUR HATS!', 'STAND BACK, PRIVATE. FURTHER. FURTHER!', 'SANTA SENT A PRESENT. IT IS A ROCKET.'],
+  satellite: ['EYES IN THE SKY, PRIVATE!', 'SATELLITE IS LIVE. SMILE.', 'BIRD IS UP! SMILE FOR THE CAMERA!', 'FROM ABOVE, WITH LOVE.'],
+  neural: ['YOU SAW NOTHING.', 'FLASH THEM!', 'FORGET THE LAST TEN SECONDS, PRIVATE!', 'MIND WIPE. ON THREE. ONE...'],
+  mine: ['WATCH YOUR STEP. OR DO NOT.', 'A LITTLE PRESENT FOR THE PATH.', 'THAT ONE IS MINE. LITERALLY.', 'MIND THE SNOW, BOYS.'],
   tool: ['TACTICAL REPOSITIONING!', 'DIG IN, MEN!', 'ONWARD! WITH TINSEL!', 'MOVE, MOVE, MOVE!'],
   fall: ['GRAVITY IS ON THE NAUGHTY LIST.', 'WE WILL NOT SPEAK OF THE LANDING.', 'IT\'S NOT THE FALL, IT\'S THE SNOW AT THE BOTTOM.'],
   sd: ['THE ICE IS MELTING. SO IS MY PATIENCE.', 'THE WATER IS RISING! SO IS MY BLOOD PRESSURE!', 'GLOBAL WARMING ISN\'T A HOAX, IT\'S TACTICS.'],
@@ -503,7 +509,7 @@ function startGame(r) {
     const names = NAMES.slice().sort(() => Math.random() - 0.5).slice(0, 3);
     return {
       pid: p.id, name: p.name, color: p.color, doctrine: p.doctrine, side: sideOf(p.side), ptr: 0,
-      ammo: Object.assign({ shotgun: 4, airstrike: d.strikes, flask: 2, teleport: d.teleports, grenade: 3, drones: 1, mortar: d.mortars, bazooka: d.bazooka | 0 }, d.tool ? { [d.tool]: d.toolN } : {}),
+      ammo: Object.assign({ shotgun: 4, airstrike: d.strikes, flask: 2, teleport: d.teleports, grenade: 3, drones: 1, mortar: d.mortars, bazooka: d.bazooka | 0, satellite: d.satellite | 0, neuralizer: d.neuralizer | 0 }, d.tool ? { [d.tool]: d.toolN } : {}),
       elves: names.map((nm, k) => ({
         id: i * 3 + k, sq: i, idx: k, name: (k === 0 ? 'Gen. ' : k === 1 ? 'Sgt. ' : 'Pvt. ') + nm,
         x: 0, y: 0, vx: 0, vy: 0, hp: d.hp, maxhp: d.hp, alive: true, face: i % 2 ? -1 : 1,
@@ -652,9 +658,12 @@ function startGame(r) {
     if (!found) { let yy = 0; while (yy < H && !solid(r, e.x, yy)) yy++; e.y = e.peakY = yy; }
     if (k === 2) sqi++;
   }
+  // neuralizer return point: the exact spawn each elf was placed on, before any terrain is touched
+  for (const e of allElves(r)) { e.sx = Math.round(e.x); e.sy = Math.round(e.y); }
   r.state = 'playing'; r.phase = 'resolve'; r.resolveT = 0.5; r.time = 0; r.timers = [];
   r.proj = []; r.sleigh = null; r.sqCur = -1; r.turn = null; r.winner = null; r.wind = 0;
   r.fired = false; r.shotLock = null; r.shotsLeft = 2; r.inp = { l: 0, r: 0 }; r.events = []; r.craters = 0; r.pid = 0; r.tool = {}; r.walkLeft = 0; r.walkMax = 1; r.pickGrace = 0; r.crates = []; r.cid = 0; r.water = WATER; r.turnCount = 0; r.enemyHit = false;
+  r.mines = []; r.mid = 0; r.sat = null; r.mineDepth = 0;
   // guaranteed supplies inside the lower levels: a reason to take the cave route
   for (const c of T.crates) r.crates.push({ id: ++r.cid, x: c.x, y: c.y, vy: 0, kind: c.kind, landed: true, fixed: true });
   bcast(r, startMsg(r, r.spans));
@@ -673,6 +682,15 @@ function roomSpans(r) {   // rejoin used to rescan all 2.88M cells; only redo it
 const allElves = r => r.squads.flatMap(s => s.elves);
 const activeElf = r => (r.turn ? r.squads[r.turn.sq].elves[r.turn.idx] : null);
 const officerAlive = sq => sq.elves[0].alive;
+// which weapons a squad may even select on the client: doctrine/ammo gate, no ammo spent here
+function canWield(r, sq, w) {
+  const dc = DOCT[sq.doctrine], ammo = sq.ammo;
+  if (w === 'bazooka') return !!dc.bazooka;
+  if (w === 'satellite') return (ammo.satellite | 0) > 0;
+  if (w === 'neuralizer') return (ammo.neuralizer | 0) > 0;
+  if (w === 'mine') return (ammo.mine | 0) > 0;
+  return true;
+}
 
 function say(e, text, ms, now) { e.say = text; e.sayUntil = now + ms / 1000; }   // now is sim seconds, ms is milliseconds
 function osay(r, sq, key, force) {
@@ -723,6 +741,7 @@ function crater(r, x, y, rad, big, fx) {
   carve(r.grid, x, y, rad);
   r.spansDirty = true;
   ev(r, { k: big ? 'boom' : 'crater', x, y, r: rad, fx });
+  mineBlast(r, x, y, rad);   // any blast reaching a mine sets it off (chain reaction, depth-guarded)
 }
 function explode(r, x, y, cr, dr, maxDmg, kb, mult) {
   crater(r, x, y, cr, true);
@@ -746,6 +765,113 @@ function hitElf(r, x, y, skipId) {
   return null;
 }
 
+// ---------- satellite (Polar Intelligence) ----------
+// bottom of the drilled shaft in column x: 0 when the column is open sky (nothing to drill)
+function satShaft(r, x) {
+  x = Math.max(0, Math.min(W - 1, Math.round(x)));
+  let yt = -1;
+  for (let y = 0; y < H; y++) if (solid(r, x, y)) { yt = y; break; }
+  if (yt < 0) return 0;
+  return Math.max(yt, Math.min(H - 2, yt + SAT.DEPTH, r.water - 12));   // never blast the flooded seabed
+}
+function satBeam(r, col, x) {
+  x = Math.max(0, Math.min(W - 1, Math.round(x)));
+  const y1 = satShaft(r, x);
+  if (y1 <= 0) { ev(r, { k: 'beam', col, x, y0: 0, y1: 0 }); return; }   // open column: beam fizzles in the air
+  for (let y = 0; y <= y1; y += 4) carve(r.grid, x, y, SAT.HW);
+  r.spansDirty = true;                                                   // terrain changed
+  ev(r, { k: 'beam', col, x, y0: 0, y1 });
+  for (const e of allElves(r)) {
+    if (!e.alive) continue;
+    if (Math.abs(e.x - x) <= SAT.HW + 4 && e.y >= 0 && e.y <= y1 + 4) hurt(r, e, SAT.DMG, 0, -SAT.KB);
+  }
+  explode(r, x, y1, SAT.CR, SAT.DR, SAT.BDMG, SAT.BKB, 1);
+}
+
+// ---------- neuralizer (Polar Intelligence) ----------
+// is (x, y) a spot an elf can be dropped onto, not occupied by anyone else, not sealed in?
+function dropSpot(r, x, y, self) {
+  x = Math.round(x); y = Math.round(y);
+  if (x < 10 || x > W - 10 || y < 12 || y > r.water - 12) return false;
+  if (!canStand(r, x, y) || canStand(r, x, y + 1)) return false;
+  if (!bodyFits(r, x, y)) return false;
+  for (const t of allElves(r)) if (t !== self && t.alive && Math.abs(t.x - x) < 15 && Math.abs(t.y - y) < 30) return false;
+  return true;
+}
+// nearest valid standing spot to the victim's recorded spawn: same height band preferred, max 140px
+function spawnSpot(r, e) {
+  if (e.sx == null || e.sy == null) return null;
+  let best = null, bd = 1e9;
+  for (let dx = 0; Math.abs(dx) <= NEURAL.SPOT_R; dx = dx > 0 ? -dx : -dx + 6) {
+    const x = Math.round(e.sx + dx);
+    for (let k = 0; k <= 80; k++) {                    // nearest standable row in this column first
+      let y = null;
+      for (const s of (k ? [1, -1] : [0])) {
+        if (Math.hypot(dx, k * s) > NEURAL.SPOT_R) continue;
+        if (dropSpot(r, x, e.sy + k * s, e)) { y = e.sy + k * s; break; }
+      }
+      if (y == null) continue;
+      const d = Math.hypot(dx, y - e.sy), sc = d + Math.abs(y - e.sy) * 1.5;   // same height band wins
+      if (sc < bd) { bd = sc; best = { x, y: Math.round(y) }; }
+      break;
+    }
+  }
+  return best;
+}
+// ray from the shooter's shoulder: terrain stops it, own squad is ignored, first enemy elf eats it
+function neuralRay(r, e, ang) {
+  const ox = e.x, oy = e.y - 18, cs = Math.cos(ang), sn = Math.sin(ang);
+  let x2 = ox + cs * NEURAL.RANGE, y2 = oy + sn * NEURAL.RANGE;
+  for (let d = 10; d <= NEURAL.RANGE; d += 3) {
+    const x = ox + cs * d, y = oy + sn * d;
+    if (x < 0 || x > W || y < 0 || y > H) { x2 = Math.max(0, Math.min(W, x)); y2 = Math.max(0, Math.min(H, y)); break; }
+    if (solid(r, x, y)) { x2 = x; y2 = y; break; }
+    let who = null;
+    for (const t of allElves(r)) if (t.alive && t.sq !== e.sq && Math.abs(x - t.x) < 10 && y > t.y - 46 && y < t.y + 2) { who = t; break; }
+    if (who) return { x2: x, y2: y, hit: who };
+  }
+  return { x2, y2, hit: null };
+}
+
+// ---------- mines (Polar Intelligence tool) ----------
+function mineBoom(r, m) {
+  if (m.dead) return;
+  m.dead = true;
+  explode(r, m.x, m.y - 4, MINE.CR, MINE.DR, MINE.DMG, MINE.KB, 1);   // normal boom event from explode()
+}
+// a crater/explosion reached the mines: chain them, but never recurse without bound
+function mineBlast(r, x, y, rad) {
+  if (!r || !r.mines || !r.mines.length) return;
+  if ((r.mineDepth | 0) > 8) return;
+  r.mineDepth = (r.mineDepth | 0) + 1;
+  for (const m of r.mines.slice()) {
+    if (m.dead) continue;
+    if (Math.hypot(m.x - x, m.y - y) <= rad + MINE.CHAIN) mineBoom(r, m);
+  }
+  r.mineDepth--;
+  if (r.mines.some(m => m.dead)) r.mines = r.mines.filter(m => !m.dead);
+}
+const mineGround = (r, m) => solid(r, m.x, m.y + 1) || solid(r, m.x - 4, m.y + 1) || solid(r, m.x + 4, m.y + 1);
+function stepMines(r) {
+  if (!r.mines || !r.mines.length) return;
+  for (const m of r.mines) {
+    if (m.dead) continue;
+    if (!mineGround(r, m)) m.air = true;
+    if (m.air) {                                   // the ground under it was blown away: it falls
+      m.vy = Math.min(700, m.vy + GRAV * DT);
+      m.y += m.vy * DT;
+      if (m.y > r.water || m.y > H - 2) { ev(r, { k: 'splash', x: m.x, y: r.water }); m.dead = true; continue; }
+      if (mineGround(r, m)) { m.air = false; m.vy = 0; }
+    }
+    if (!m.armed) continue;
+    for (const e of allElves(r)) {
+      if (!e.alive || e.sq === m.sq) continue;     // never the owner's own squad
+      if (Math.abs(e.x - m.x) <= MINE.ARMH && Math.abs(e.y - m.y) <= MINE.ARMV) { mineBoom(r, m); break; }
+    }
+  }
+  if (r.mines.some(m => m.dead)) r.mines = r.mines.filter(m => !m.dead);
+}
+
 // ---------- bazooka (Heavy only): boost -> full loop -> ballistic dive ----------
 const ROCKET = {
   V0: 420, VP: 380,        // launch speed = V0 + power*VP (px/s), along the aim
@@ -754,6 +880,23 @@ const ROCKET = {
   GRAV: 700, WIND: 18,     // dive after the loop is ballistic (mortar-ish) and wind-affected
   CR: 110, DR: 88, DMG: 45, KB: 900,       // 2.2x the mortar crater, mortar-like damage/splash
 };
+// ---------- Polar Intelligence kit ----------
+// Satellite: two vertical beams drill columns; each shaft is 16px wide and runs from the top of the
+// map to 240px below the first terrain surface in its column, so it opens roofs and reaches caves.
+const SAT = {
+  ARRIVE: 1.0,            // satellite is on screen (client draws from the 'sat' event / snapshot r.sat)
+  RED: 1.2, GREEN: 1.7,   // beam fire times after the call, in sim seconds
+  HW: 8,                  // half width of the drilled shaft (16px total)
+  DEPTH: 240,             // shaft depth below the first terrain surface it meets
+  DMG: 32, KB: 260,       // every elf touching the column: 32 damage + a small upward pop
+  CR: 36, DR: 60, BDMG: 15, BKB: 380,   // small blast at the bottom of the shaft
+};
+// Neuralizer: a 600px ray, stopped by terrain and by the first ENEMY elf; the victim is sent back to
+// its recorded spawn (e.sx / e.sy), or to the nearest standing spot within 140px of it.
+const NEURAL = { RANGE: 600, SPOT_R: 140, DAZE: 1.2 };
+// Mine: a free tool action (key T), arms on the next turn, blows on enemy proximity or any blast.
+const MINE = { MAX: 6, PER_TURN: 1, ARMH: 34, ARMV: 34, CR: 45, DR: 60, DMG: 40, KB: 800, CHAIN: 20 };
+
 function rocketBoom(r, p) {
   p.dead = true;
   explode(r, p.x, p.y, ROCKET.CR, ROCKET.DR, ROCKET.DMG, ROCKET.KB, 1);
@@ -816,6 +959,9 @@ function doFire(r, m) {
   if (w === 'grenade' && ammo.grenade <= 0) return;
   if (w === 'drones' && ammo.drones <= 0) return;
   if (w === 'bazooka' && ((ammo.bazooka | 0) <= 0 || !dc.bazooka)) return;   // Heavy only, 3 per match
+  if (w === 'satellite' && ((ammo.satellite | 0) <= 0 || !officerAlive(sq))) return;   // Intel only, needs the General
+  if (w === 'neuralizer' && (ammo.neuralizer | 0) <= 0) return;                        // Intel only
+  if (w === 'mine' && ((ammo.mine | 0) <= 0 || (r.tool.mine | 0) >= MINE.PER_TURN || (r.mines || []).length >= MINE.MAX)) return;
   if ((w === 'grapple' || w === 'wall' || w === 'dash') && ((ammo[w] | 0) <= 0 || (r.tool[w] | 0) >= (w === 'grapple' ? 2 : 1))) return;
   e.weapon = w;
   const aimRad = (Math.max(-85, Math.min(85, e.aim)) * Math.PI) / 180;
@@ -825,7 +971,7 @@ function doFire(r, m) {
   const p = Math.max(0, Math.min(1, +m.p || 0));
   let endsTurn = true;
   r.touched = true; sq.afk = 0;
-  osay(r, sq, { airstrike: 'airstrike', flask: 'flask', teleport: 'tele', grenade: 'nade', drones: 'drones', bazooka: 'bazooka', grapple: 'tool', wall: 'tool', dash: 'tool' }[w] || 'fire', true);
+  osay(r, sq, { airstrike: 'airstrike', flask: 'flask', teleport: 'tele', grenade: 'nade', drones: 'drones', bazooka: 'bazooka', grapple: 'tool', wall: 'tool', dash: 'tool', satellite: 'satellite', neuralizer: 'neural', mine: 'mine' }[w] || 'fire', true);
 
   if (w === 'rifle') {
     spawnBullet(r, 'mint', ox, oy, ang, 1500, { owner: e.id, dmg: 28, kb: 380, cr: 9, fx: 'mint', fall: [450, 1400, 0.6] });
@@ -909,6 +1055,38 @@ function doFire(r, m) {
     ammo.dash--; r.tool.dash = 1; e.dash = { t: 0.3, dir: e.face, hit: {} };
     ev(r, { k: 'dash', id: e.id, x: e.x, y: e.y, f: e.face });
     endsTurn = false;
+  } else if (w === 'mine') {
+    ammo.mine--; r.tool.mine = (r.tool.mine | 0) + 1;
+    const mn = { id: ++r.mid, x: Math.round(e.x), y: Math.round(e.y), sq: e.sq, armed: 0, vy: 0, air: false, dead: false, turn: r.turnCount };
+    r.mines.push(mn);
+    ev(r, { k: 'mine', id: mn.id, x: mn.x, y: mn.y });
+    if (r.mines.length >= 4) say(e, 'THAT IS A LOT OF MINES, SOLDIER.', 1500, r.time);
+    endsTurn = false;                      // free tool action, like the grapple/wall/dash
+  } else if (w === 'satellite') {
+    ammo.satellite--;
+    const cl = v => Math.max(30, Math.min(W - 30, Math.round(v)));
+    const x1 = cl(+m.x || e.x);
+    const x2 = (m.x2 != null && isFinite(+m.x2)) ? cl(+m.x2) : cl(x1 + (Math.random() < 0.5 ? -70 : 70));
+    const t0 = +r.time.toFixed(2);
+    r.sat = { x1, x2, red: 0, green: 0, arr: 0, t0 };
+    ev(r, { k: 'sat', side: sideOf(sq.side), x1, x2, t0 });
+    r.timers.push({ at: r.time + SAT.ARRIVE, fn: () => { if (r.sat) r.sat.arr = 1; } });
+    r.timers.push({ at: r.time + SAT.RED, fn: () => { if (r.sat) r.sat.red = 1; satBeam(r, 'red', x1); } });
+    r.timers.push({ at: r.time + SAT.GREEN, fn: () => { if (r.sat) r.sat.green = 1; satBeam(r, 'green', x2); r.sat = null; } });
+  } else if (w === 'neuralizer') {
+    ammo.neuralizer--;
+    const ray = neuralRay(r, e, ang), victim = ray.hit;
+    const dest = victim ? spawnSpot(r, victim) : null;
+    const fizz = victim && !dest ? 1 : 0;   // hit, but nowhere legal to send them back to
+    ev(r, { k: 'neural', id: victim ? victim.id : 0, x1: Math.round(ox), y1: Math.round(oy), x2: Math.round(ray.x2), y2: Math.round(ray.y2),
+      tx: dest ? dest.x : null, ty: dest ? dest.y : null, hit: victim && dest ? 1 : 0, fizz });
+    if (victim && dest) {
+      ev(r, { k: 'tp', x: victim.x, y: victim.y - 14, x2: dest.x, y2: dest.y - 14 });
+      victim.x = dest.x; victim.y = dest.y;
+      victim.vx = 0; victim.vy = 0; victim.air = false; victim.wasG = true; victim.coyote = 0;
+      victim.peakY = dest.y; victim.dazeUntil = r.time + NEURAL.DAZE;   // no damage: reset fall tracking
+      say(victim, 'I SAW NOTHING.', 1500, r.time);
+    } else if (victim) say(victim, 'WAIT. WHERE AM I?', 1500, r.time);
   } else if (w === 'airstrike') {
     ammo.airstrike--;
     const tx = Math.max(60, Math.min(W - 60, +m.x || e.x));
@@ -1171,6 +1349,7 @@ function nextTurn(r) {
     r.phase = 'turn'; r.left = TURN_TIME; r.fired = false; r.shotLock = null; r.shotsLeft = 2;
     r.touched = false; r.enemyHit = false; r.turnCount++;
     r.tool = {}; r.walkMax = WALK_PX * DOCT[sq.doctrine].speed; r.walkLeft = r.walkMax; r.pickGrace = 0;
+    for (const mn of r.mines) if (!mn.armed && r.turnCount > mn.turn) mn.armed = 1;   // mines arm on the next turn
     if (r.turnCount % 2 === 0 && r.crates.length < 2) spawnCrate(r);
     r.wind = Math.round((Math.random() * 2 - 1) * 10);
     if (r.turnCount > SD_ROUNDS * r.squads.length) {
@@ -1202,7 +1381,7 @@ function tickRoom(r) {
     if (walk && e === act && r.phase === 'turn') r.walkLeft = Math.max(0, r.walkLeft - Math.abs(e.x - x0));
     if (e.sayUntil && r.time > e.sayUntil) { e.say = ''; e.sayUntil = 0; }
   }
-  stepProj(r); stepSleigh(r); stepCrates(r);
+  stepProj(r); stepSleigh(r); stepCrates(r); stepMines(r);
 
   if (r.phase === 'turn') {
     r.left -= DT;
@@ -1241,9 +1420,11 @@ function snapshot(r) {
   const s = {
     t: 's', ph: r.phase, tl: r.phase === 'turn' ? +r.left.toFixed(1) : (r.phase === 'retreat' ? +r.retreat.toFixed(1) : 0),
     wl: r.water, sd: r.sd ? 1 : 0, wind: r.wind, wk: r.phase === 'turn' ? +(r.walkLeft / r.walkMax).toFixed(2) : 0, pk: (r.phase === 'turn' && !r.touched && !r.fired) ? 1 : 0, act: act ? act.id : -1, lock: r.shotLock || null,
-    el: allElves(r).map(e => ({ id: e.id, x: +e.x.toFixed(1), y: +e.y.toFixed(1), hp: e.hp, mh: e.maxhp, f: e.face, a: Math.round(e.aim), al: e.alive ? 1 : 0, w: e.weapon, p: +(e.pow || 0).toFixed(2), s: e.say, g: e.air ? 0 : 1, gr: e.grap ? [Math.round(e.grap.tx), Math.round(e.grap.ty)] : 0, dh: e.dash ? 1 : 0 })),
+    el: allElves(r).map(e => ({ id: e.id, x: +e.x.toFixed(1), y: +e.y.toFixed(1), hp: e.hp, mh: e.maxhp, f: e.face, a: Math.round(e.aim), al: e.alive ? 1 : 0, w: e.weapon, p: +(e.pow || 0).toFixed(2), s: e.say, g: e.air ? 0 : 1, gr: e.grap ? [Math.round(e.grap.tx), Math.round(e.grap.ty)] : 0, dh: e.dash ? 1 : 0, dz: e.dazeUntil && r.time < e.dazeUntil ? 1 : 0 })),
     pr: r.proj.map(p => [p.k, +p.x.toFixed(1), +p.y.toFixed(1), +Math.atan2(p.vy, p.vx).toFixed(2), p.id, p.fuse !== undefined ? +p.fuse.toFixed(1) : 0]),
     cr: (r.crates || []).map(c => [c.id, Math.round(c.x), Math.round(c.y), c.kind, c.landed ? 1 : 0]),
+    mn: (r.mines || []).map(m => [m.id, Math.round(m.x), Math.round(m.y), m.sq, m.armed ? 1 : 0]),
+    sat: r.sat ? { x1: r.sat.x1, x2: r.sat.x2, arr: r.sat.arr, red: r.sat.red, green: r.sat.green, t0: r.sat.t0 } : null,
     sl: r.sleigh ? { x: Math.round(r.sleigh.x), y: r.sleigh.y, d: r.sleigh.d, side: r.sleigh.side } : null,
     sq: r.squads.map(q => ({ ammo: q.ammo, off: q.elves[0].alive ? 1 : 0, side: sideOf(q.side) })),
     ev: r.events,
@@ -1418,7 +1599,7 @@ function handle(ws, m) {
         if (m.l || m.r) r.touched = true;
         if (!grace) act.aim = a;
         act.pow = Math.max(0, Math.min(1, +m.p || 0));
-        if (WEAPONS.includes(m.w) && !r.shotLock && (m.w !== 'bazooka' || DOCT[r.squads[act.sq].doctrine].bazooka)) act.weapon = m.w;
+        if (WEAPONS.includes(m.w) && !r.shotLock && canWield(r, r.squads[act.sq], m.w)) act.weapon = m.w;
       } else act.pow = 0;
     } else if (m.t === 'jump' && (r.phase === 'turn' || r.phase === 'retreat')) {
       const dc = DOCT[r.squads[act.sq].doctrine];
@@ -1464,5 +1645,5 @@ setInterval(() => {
 if (require.main === module) {
   server.listen(PORT, () => console.log('Jingle Shells listening on http://localhost:' + PORT));
 }
-module.exports = { server, rooms, _t: { startGame, tickRoom, doFire, handle, stepElf, DOCT, solid, canStand, kill, hurt, snapshot, hostGone, quitRoom, leave, roomSpans, spansOf, bcast, explode, crater, ROCKET,
+module.exports = { server, rooms, _t: { startGame, tickRoom, doFire, handle, stepElf, DOCT, solid, canStand, kill, hurt, snapshot, hostGone, quitRoom, leave, roomSpans, spansOf, bcast, explode, crater, ROCKET, satBeam, satShaft, neuralRay, spawnSpot, stepMines, mineBoom, mineBlast, canWield, bodyFits, officerAlive, SAT, NEURAL, MINE,
   W, H, WATER, genTerrain, escapeSet, escapeOk, caveExits, cavesOk, MV, CAVE_H, CAVE_DROP } };

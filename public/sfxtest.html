@@ -24,6 +24,8 @@ const B = [['kit','KIT-UP'],['rifle','RIFLE'],['pistol','PISTOL'],['shots','PIST
 ['boomSmall','BOOM small'],['boomBig','BOOM big'],['boomHuge','HUGE EXPLOSION'],['crater','CRATER'],
 ['hit','HIT'],['dmg','DMG'],['jump','JUMP'],['punch','PUNCH'],['splash','SPLASH'],['heal','HEAL'],
 ['bells','BELLS'],['tp','TELEPORT'],['turn','TURN'],['drop','DROP'],['ping','PING'],['die','DIE'],
+['satellite','SATELLITE CALL-IN'],['laserRed','LASER red'],['laserGreen','LASER green'],
+['neural','NEURALIZER'],['mineSet','MINE SET'],['mineArm','MINE ARM'],
 ['scream','YELL aaah'],['fall','YELL whoaa'],['yipe','YELL yipe'],['oof','YELL oof']];
 const A = window.AudioMod;
 const box = document.getElementById('btns');
@@ -38,6 +40,8 @@ document.body.addEventListener('click', e => {
   if (a === 'mode') { A.cycle(); e.target.textContent = 'MODE: ' + ['♪ ON', '♪ SFX ONLY', '♪ MUTED'][A.getMode()]; return; }
   if (a === 'shots') { A.sfx.shot('pistol'); setTimeout(() => A.sfx.shot('pistol'), 140); setTimeout(() => A.sfx.shot('pistol'), 280); return; }
   if (a === 'render') return renderAll();
+  if (a === 'laserRed') return A.sfx.laser('red');
+  if (a === 'laserGreen') return A.sfx.laser('green');
   if (a === 'whoosh') { whooshToggle(e.target); return; }
   if (a === 'boomSmall') return A.sfx.boom(38);
   if (a === 'boomBig') return A.sfx.boom(50);
@@ -56,7 +60,7 @@ function whooshToggle(btn) {
 }
 function renderAll() {
   const out = document.getElementById('out'); out.textContent = 'rendering…';
-  const names = ['kit','rifle','pistol','shotgun','mortar','bazooka','rocketWhoosh','grenade','boomSmall','boomBig','boomHuge','crater','hit','dmg','jump','punch','splash','heal','bells','tp','turn','drop','ping','die','yell_scream','yell_fall','yell_yipe','yell_oof'];
+  const names = ['kit','rifle','pistol','shotgun','mortar','bazooka','rocketWhoosh','grenade','boomSmall','boomBig','boomHuge','crater','hit','dmg','jump','punch','splash','heal','bells','tp','turn','drop','ping','die','satellite','laserRed','laserGreen','neural','mineSet','mineArm','yell_scream','yell_fall','yell_yipe','yell_oof'];
   let head = 'effect'.padEnd(12) + 'peak'.padStart(7) + 'rms'.padStart(9) + 'tail(s)'.padStart(9) + '\n';
   Promise.all(names.map(n => A.renderEffect(n, n === 'kit' ? 3 : (n === 'boomHuge' || n === 'bazooka' || n === 'rocketWhoosh') ? 5 : 2.5))).then(rs => {
     out.textContent = head + rs.map(r => r.name.padEnd(12) + r.peak.toFixed(3).padStart(7) + r.rms.toFixed(4).padStart(9) + r.tail.toFixed(2).padStart(9)).join('\n');

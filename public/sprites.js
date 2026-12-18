@@ -29,7 +29,90 @@ const TEAMDEF = {
 TEAM = { red: TEAMDEF.red.main, blue: TEAMDEF.blue.main, gold: TEAMDEF.gold.main, purple: TEAMDEF.purple.main, flash: '#ffffff' };
 const TEAM_NAMES = { red: 'Crimson Cane Corps', blue: 'Frostbite Brigade', gold: 'Golden Bell Battalion', purple: 'Plum Pudding Platoon' };
 const ELF_R = 24, ELF_C = 16;
-function paintElf(role, frame, doc, td) {
+// ---- doctrine 'intel' (Polar Intelligence) ----------------------------------------------
+// Suit-and-sunglasses agents for the privates; the Field Officer is a Military Intelligence
+// General in a peaked cap. The General's uniform is coloured by FACTION ('loyal'/'rebel'),
+// while the team colour stays visible on the private's tie/armband and the General's tie.
+const INTEL_SIDE = {
+  rebel: { u: '#1f3a2a', uD: '#132318', v: '#cfd6e8', V: '#14172b' },   // dark green + silver
+  loyal: { u: '#f2f4fa', uD: '#c9ced8', v: '#22262f', V: '#14172b' },   // white + black trim
+};
+// team colour -> the faction it usually belongs to (used only when no side is supplied)
+const SIDE_OF = { red: 'loyal', gold: 'loyal', blue: 'rebel', purple: 'rebel', flash: 'loyal' };
+const sideOfTeam = (team, side) => (side === 'rebel' || side === 'loyal') ? side : (SIDE_OF[team] || 'loyal');
+function paintIntel(role, frame, td, sid) {
+  const g = Array.from({ length: ELF_R }, () => Array(ELF_C).fill('.'));
+  const px = (r, c, ch) => { if (r >= 0 && r < ELF_R && c >= 0 && c < ELF_C) g[r][c] = ch; };
+  const hl = (r, c0, c1, ch) => { for (let c = c0; c <= c1; c++) px(r, c, ch); };
+  // legs: dark trousers, flat black shoes
+  const A = frame === 1 ? 4 : frame === 2 ? 5 : 5, B = frame === 1 ? 11 : frame === 2 ? 10 : 11;
+  const air = frame === 2;
+  for (const L of [A, B]) {
+    const last = air ? 20 : 21, br = air ? 21 : 22;
+    hl(18, L - 1, L + 1, 'J');
+    for (let r = 19; r <= last; r++) { hl(r, L - 1, L + 1, 'j'); px(r, L - 1, 'J'); }
+    hl(br, L - 2, L + 2, 'k'); hl(br + 1, L - 3, L + 2, 'k');
+  }
+  // pointy elf ear (same block as the regular elf), so the agents stay recognisably elves
+  px(5, 0, 'S'); px(6, 0, 'S'); px(6, 1, 'S'); px(7, 0, 'S'); px(7, 1, 'S'); px(7, 2, 'S');
+  hl(8, 0, 3, 'S'); hl(9, 1, 3, 'S'); hl(10, 2, 3, 'S'); px(7, 1, 'q'); px(8, 1, 'q'); px(8, 2, 'q'); px(9, 2, 'q');
+  // head
+  hl(8, 4, 13, 's'); hl(9, 4, 13, 's'); hl(10, 4, 13, 's'); hl(11, 4, 13, 's'); hl(12, 5, 12, 's');
+  px(10, 14, 'S'); px(11, 14, 'S'); px(12, 13, 'S');
+  if (!role) {
+    // AGENT: very short flat hair, no hat
+    hl(6, 6, 11, 'j'); hl(7, 4, 13, 'j'); px(8, 4, 'j'); px(8, 13, 'j'); px(6, 5, 'J'); px(7, 12, 'J');
+    // wrap-around dark sunglasses + two glints
+    hl(9, 5, 12, 'k'); hl(10, 5, 12, 'k'); px(9, 6, 'W'); px(10, 11, 'W'); px(9, 10, 'K');
+    px(11, 8, 'S'); px(11, 9, 'S');                        // nose
+    hl(12, 9, 11, 'm');                                    // flat deadpan mouth
+    // earpiece: bud on the jaw, coiled wire running down to the collar
+    px(10, 2, 'K'); px(11, 3, 'K'); px(12, 4, 'K');
+    // jacket
+    hl(13, 6, 11, 'j'); hl(14, 4, 13, 'j'); hl(15, 4, 13, 'j'); hl(16, 4, 13, 'j'); hl(17, 4, 13, 'j');
+    for (let r = 14; r <= 17; r++) { px(r, 4, 'J'); px(r, 13, 'J'); }
+    hl(13, 5, 5, 'j'); hl(13, 12, 12, 'j'); px(13, 4, 'J'); px(13, 13, 'J');
+    // white shirt V + team-colour tie down the middle
+    hl(13, 7, 10, 'w'); hl(14, 7, 10, 'w'); hl(15, 7, 7, 'w'); hl(15, 10, 10, 'w');
+    px(13, 8, 'T'); px(13, 9, 'T'); px(14, 8, 'T'); px(14, 9, 'd');
+    px(15, 8, 'T'); px(15, 9, 'd'); px(16, 8, 'T'); px(16, 9, 'd');
+    // team armband + cuff
+    px(15, 12, 'T'); px(16, 12, 'T'); px(14, 5, 'T');
+    px(15, 3, 's'); px(16, 3, 's'); px(15, 14, 's');
+    // belt, buckle
+    hl(17, 4, 13, 'k'); px(17, 8, 'W'); px(17, 9, 'W');
+  } else {
+    // GENERAL: peaked cap (crown + one black band row + forward peak), shades, tunic, medals
+    hl(1, 7, 11, 'x'); hl(2, 5, 12, 'x'); hl(3, 4, 13, 'x'); hl(4, 4, 13, 'x');
+    hl(1, 6, 6, 'v'); hl(2, 12, 12, 'v'); hl(3, 13, 13, 'v');           // crown piping
+    hl(5, 3, 13, 'V'); hl(6, 4, 15, 'V');                               // black band + peak jutting forward
+    px(4, 10, 'y'); px(4, 11, 'y'); px(5, 10, 'y');                     // cap badge
+    hl(7, 4, 13, 's'); px(7, 13, 'S');
+    hl(9, 5, 12, 'k'); hl(10, 4, 11, 'k'); px(9, 6, 'W'); px(10, 9, 'W');  // shades, tapered
+    px(8, 5, 's'); px(8, 12, 's');
+    px(11, 8, 'S'); px(11, 9, 'S'); px(11, 10, 'S'); hl(11, 11, 12, 'k'); hl(12, 10, 12, 'm');
+    px(10, 3, 'K'); px(11, 4, 'K'); px(12, 5, 'K');                     // earpiece, same as the agents
+    // tunic
+    hl(13, 5, 12, 'x'); for (let r = 14; r <= 16; r++) hl(r, 4, 13, 'x');
+    for (let r = 14; r <= 16; r++) { px(r, 4, 'X'); px(r, 13, 'X'); }
+    px(14, 3, 'x'); px(15, 3, 'x'); px(14, 14, 'x'); px(15, 14, 'x');
+    // shoulder boards + pips
+    hl(13, 3, 4, 'v'); px(13, 3, 'y'); hl(13, 13, 14, 'v'); px(13, 14, 'y');
+    // shirt + tie
+    px(13, 8, 'w'); px(13, 9, 'w'); px(13, 7, 'w'); px(13, 10, 'w');
+    px(13, 8, 'T'); px(13, 9, 'T'); px(14, 8, 'T'); px(14, 9, 'V');
+    px(15, 8, 'T'); px(15, 9, 'V'); px(16, 8, 'T'); px(16, 9, 'V');
+    // medal rack
+    px(14, 5, 'M'); px(14, 6, 'y'); px(14, 7, 'u'); px(15, 5, 'y'); px(15, 6, 'W'); px(15, 7, 'y');
+    px(16, 6, 'y');
+    // belt + buckle, hands
+    hl(17, 4, 13, 'V'); px(17, 8, 'y'); px(17, 9, 'y');
+    px(15, 3, 's'); px(16, 3, 's'); px(15, 14, 's');
+  }
+  return g;
+}
+function paintElf(role, frame, doc, td, sid) {
+  if (doc === 'intel') return paintIntel(role, frame, td, sid);
   const g = Array.from({ length: ELF_R }, () => Array(ELF_C).fill('.'));
   const px = (r, c, ch) => { if (r >= 0 && r < ELF_R && c >= 0 && c < ELF_C) g[r][c] = ch; };
   const hl = (r, c0, c1, ch) => { for (let c = c0; c <= c1; c++) px(r, c, ch); };
@@ -86,10 +169,11 @@ function paintElf(role, frame, doc, td) {
 }
 const elfCache = {};
 const ELF_PADR = ELF_R + 3, ELF_PADC = ELF_C + 4;
-function elfCanvas(team, role, doc, frame, sc, noHalo) {
-  const key = [team, role, doc, frame, sc, noHalo ? 'n' : ''].join('|');
+function elfCanvas(team, role, doc, frame, sc, noHalo, side) {
+  const sd = doc === 'intel' ? sideOfTeam(team, side) : '';
+  const key = [team, role, doc, frame, sc, noHalo ? 'n' : '', sd].join('|');
   if (elfCache[key]) return elfCache[key];
-  const td = TEAMDEF[team] || TEAMDEF.red, g = paintElf(role, frame, doc, td);
+  const td = TEAMDEF[team] || TEAMDEF.red, SID = INTEL_SIDE[sd] || INTEL_SIDE.loyal, g = paintElf(role, frame, doc, td, sd);
   const PR = ELF_PADR, PC = ELF_PADC, o = Array.from({ length: PR }, () => Array(PC).fill('.'));
   for (let r = 0; r < ELF_R; r++) for (let c = 0; c < ELF_C; c++) o[r + 2][c + 2] = g[r][c];
   const filled = (r, c) => r >= 0 && r < PR && c >= 0 && c < PC && o[r][c] !== '.' && o[r][c] !== 'o';
@@ -101,12 +185,14 @@ function elfCanvas(team, role, doc, frame, sc, noHalo) {
     for (let r = 0; r < PR - 1; r++) for (let c = 0; c < PC; c++) if (o[r][c] === '.') { let n = false; for (let dr = -1; dr <= 1 && !n; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < PR && cc >= 0 && cc < PC && o[rr][cc] === 'o') { n = true; break; } } if (n) ha.push([r, c]); }
     for (const [r, c] of ha) o[r][c] = 'Z';
   }
-  const pal = { o: '#14172b', s: '#f4b98c', S: '#d68e63', e: '#14172b', w: '#f6f8ff', q: '#f08a8a', m: '#8a3a3a', y: '#ffd23f', k: '#222733', b: '#5b351d', B: '#3a2113', t: '#f6f8ff', n: '#a0642c', u: '#8fc6f2', W: '#c9ced8', H: td.main, h: td.light, D: td.dark, c: td.main, C: td.dark, r: td.main, d: td.dark, Z: td.halo };
+  const pal = { o: '#14172b', s: '#f4b98c', S: '#d68e63', e: '#14172b', w: '#f6f8ff', q: '#f08a8a', m: '#8a3a3a', y: '#ffd23f', k: '#222733', b: '#5b351d', B: '#3a2113', t: '#f6f8ff', n: '#a0642c', u: '#8fc6f2', W: '#c9ced8', H: td.main, h: td.light, D: td.dark, c: td.main, C: td.dark, r: td.main, d: td.dark, Z: td.halo,
+    // doctrine gear / intel kit: suit, dark suit shade, metal, faction uniform, trim, team accent
+    j: '#232735', J: '#12141d', K: '#5a6274', x: SID.u, X: SID.uD, v: SID.v, V: SID.V, T: td.main, M: '#8a1630' };
   return (elfCache[key] = make(o.map(r => r.join('')), pal, sc || 2));
 }
-// feet at (x,y), body centre on x. f = facing (1 or -1).
-function drawElfBody(ctx, x, y, f, team, role, doc, frame, bob) {
-  const c = elfCanvas(team, role, doc, frame, 2);
+// feet at (x,y), body centre on x. f = facing (1 or -1). side = 'loyal'|'rebel' (intel officer colours)
+function drawElfBody(ctx, x, y, f, team, role, doc, frame, bob, side) {
+  const c = elfCanvas(team, role, doc, frame, 2, false, side);
   ctx.save(); ctx.translate(Math.round(x), Math.round(y + (bob || 0))); ctx.scale(f, 1);
   ctx.drawImage(c, -20, -52);
   ctx.restore();
@@ -143,6 +229,60 @@ const WEAP = {
   wall: { px: 2, py: 2, rows: ['wwwwww', 'wuuuuw', 'wuwwuw', 'wuuuuw', 'wwwwww'] },
   dash: { px: 1, py: 2, rows: ['..gg....', '...ggg..', 'gggggggg', '...ggg..', '..gg....'] },
   bino: { px: 0, py: 2, rows: ['kkk.kkk', 'kKkkkKk', 'kkk.kkk', 'uuu.uuu'] },
+  // intel doctrine kit: orbital satellite relay, memory-wipe gadget, pressure mine
+  satellite: { px: 7, py: 5, rows: [
+    '.....y........',
+    '....oWo.......',
+    '...oWWWo......',
+    '....oWo.......',
+    'oo..oWo..oo...',
+    'ouooWWWooou...',
+    'ouWWWWWWWuo...',
+    'ouooWWWooou...',
+    'oo..oWo..oo...',
+    '....ooo.......'],
+    icon: [
+    '......y.........',
+    '.....oWo........',
+    '....oWWWo.......',
+    '.....oWo........',
+    'oo...oWo...oo...',
+    'oUoooWWWoooUo...',
+    'oUUWWWWWWWUUo...',
+    'oUoooWWWoooUo...',
+    'oo...oWo...oo...',
+    '.....ooo........'] },
+  neuralizer: { px: 6, py: 1, rows: [
+    '.oooooooooooo.',
+    'oWWWWWwwwwWWo.',
+    'oWKKKKKwwuUWoo',
+    'oWWWWWWWWWWWWo',
+    '.oooooooooooo.'],
+    icon: [
+    '..oooooooooo....',
+    '.oWWWWWWWWWWo...',
+    'oWwwwwWWWWWWWoo.',
+    'oWKKKKWWWWWuUUo.',
+    'oWwwwwWWWWWWWoo.',
+    '.oWWWWWWWWWWo...',
+    '..oooooooooo....'] },
+  mine: { px: 3, py: 1, rows: [
+    '..o.....o.....',
+    '..o..o..o.....',
+    'oooooooooooo..',
+    'oKKKKKKKKKKo..',
+    'oKkrwwrrkkKo..',
+    'oKKKKKKKKKKo..',
+    'oooooooooooo..'],
+    icon: [
+    '.o.........o..',
+    '.o....o....o..',
+    'ooooooooooooo.',
+    'oKKKKKKKKKKKo.',
+    'oKkrwwwrrkkKo.',
+    'oKkrwwrrrkkKo.',
+    'oKKKKKKKKKKKo.',
+    'ooooooooooooo.'] },
   // bazooka: comically long green-grey tube, flared back bell, candy-cane bands, grey muzzle.
   // px/py = the hand grip, so the tube hangs way past both ends of the elf.
   bazooka: { px: 21, py: 5, rows: [
@@ -205,7 +345,7 @@ function drawBino(ctx, x, y, f) {
   ctx.restore();
 }
 function weaponIcon(k) { const c = weaponCanvas(k, 3, WEAP[k] && WEAP[k].icon), o = cv(64, 40), x = o.getContext('2d'); x.imageSmoothingEnabled = false; const s = Math.min(1, 60 / c.width, 36 / c.height); x.drawImage(c, (64 - c.width * s) / 2, (40 - c.height * s) / 2, c.width * s, c.height * s); return o.toDataURL(); }
-function elfPreview(team, role, doc) { const c = elfCanvas(team, role, doc, 0, 3), o = cv(c.width, c.height); o.getContext('2d').drawImage(c, 0, 0); return o.toDataURL(); }
+function elfPreview(team, role, doc, side) { const c = elfCanvas(team, role, doc, 0, 3, false, side), o = cv(c.width, c.height); o.getContext('2d').drawImage(c, 0, 0); return o.toDataURL(); }
 
 // ---------- projectiles ----------
 const PROJ = {
@@ -310,6 +450,180 @@ function drawCrate(ctx, x, y, kind, landed, t) {
   }
   ctx.drawImage(c, -13, -22); ctx.restore();
   if (landed) { ctx.fillStyle = 'rgba(255,255,255,' + (0.35 + 0.25 * Math.sin(t * 5)).toFixed(2) + ')'; ctx.fillRect(Math.round(x) - 1, Math.round(y) - 32 - Math.round(Math.sin(t * 4) * 2), 3, 3); }
+}
+
+// ---------- intel doctrine: orbital relay, laser, mine, neuralizer ----------
+const fpx = (c, x, y, w, h, col) => { c.fillStyle = col; c.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+function twinkle(c, x, y, s, col) {          // 4-point pixel sparkle
+  fpx(c, x - s, y, s * 2 + 1, 1, col); fpx(c, x, y - s, 1, s * 2 + 1, col); fpx(c, x - 1, y - 1, 3, 3, col);
+}
+// chunky orbital satellite, ~80px wide, tinsel-wrapped, sparkles animate off t. (x,y) = body centre.
+function satellite(ctx, x, y, t) {
+  const bob = Math.round(Math.sin(t * 1.1) * 2);
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y) + bob);
+  // solar panels (outer) + struts
+  for (const px0 of [-40, 16]) {
+    fpx(ctx, px0, -8, 25, 16, '#14172b');
+    fpx(ctx, px0 + 1, -7, 23, 14, '#1b3f96');
+    for (let i = 0; i < 3; i++) for (let j = 0; j < 2; j++) fpx(ctx, px0 + 2 + i * 7, -6 + j * 7, 6, 6, (i + j) % 2 ? '#2f6fe0' : '#24479c');
+    fpx(ctx, px0 + 1, -7, 23, 1, '#8ab8ff'); fpx(ctx, px0 + 1, 6, 23, 1, '#122a6b');
+  }
+  fpx(ctx, -16, -3, 4, 6, '#e8b923'); fpx(ctx, 12, -3, 4, 6, '#e8b923');
+  // body: silver drum, gold band, dark hatch
+  fpx(ctx, -12, -11, 24, 22, '#14172b');
+  fpx(ctx, -10, -9, 20, 18, '#c9ced8');
+  fpx(ctx, -10, -9, 20, 3, '#f2f4fa');
+  fpx(ctx, -10, 3, 20, 5, '#e8b923'); fpx(ctx, -10, 4, 20, 2, '#c99a12');
+  fpx(ctx, -7, -4, 6, 5, '#454c5c'); fpx(ctx, 1, -4, 5, 3, '#8ab8ff');
+  // dish on a stem: silver bowl with a dark edge and a concave interior, feed spike on top
+  fpx(ctx, 4, -14, 2, 6, '#454c5c');
+  const HDW = [4, 7, 9, 9, 8, 6, 3];
+  for (let i = 0; i < 7; i++) {
+    const hw = HDW[i], dy = -16 - i;
+    fpx(ctx, 6 - hw - 1, dy, hw * 2 + 2, 1, '#14172b');
+    fpx(ctx, 6 - hw, dy, hw * 2, 1, i < 2 ? '#f2f4fa' : i < 4 ? '#c9ced8' : '#aeb6c4');
+    if (i >= 1 && i < 4) fpx(ctx, 6 - hw + 1, dy, hw * 2 - 2, 1, i < 2 ? '#8b93a6' : '#9aa3b2');
+  }
+  fpx(ctx, 5, -26, 2, 8, '#14172b'); fpx(ctx, 4, -28, 4, 3, '#e8b923');
+  // mast + beacon
+  fpx(ctx, -9, -17, 2, 7, '#454c5c'); fpx(ctx, -11, -19, 6, 3, Math.sin(t * 6) > 0.4 ? '#ff3b3b' : '#8c1d2b');
+  // tinsel strand (gold/silver beads) wrapped across the hull and both panels
+  for (let i = 0; i <= 40; i++) {
+    const gx = -38 + i * 2, gy = -9 + Math.round(Math.sin(i * 0.33 + t * 0.7) * 5);
+    fpx(ctx, gx, gy, 2, 2, i % 2 ? '#ffd23f' : '#f6f8ff');
+  }
+  // sparkles riding the tinsel
+  const LC = ['#ff4040', '#ffd23f', '#40e070', '#50a0ff'];
+  for (let i = 0; i < 6; i++) {
+    const u = (t * 0.5 + i / 6) % 1, gx = -38 + u * 80, gy = -9 + Math.sin(u * 40 * 0.33) * 5;
+    const a = 0.45 + 0.55 * Math.abs(Math.sin(t * 5 + i * 1.9));
+    ctx.globalAlpha = a; twinkle(ctx, gx, gy - 2, 2, LC[i % 4]); ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+// vertical beam from yTop down to yBot at x. col 'red'|'green'. w = nominal width (default 8)
+function laserBeam(ctx, x, yTop, yBot, col, t, w) {
+  const gr = col === 'green';
+  const core = gr ? '#eafff2' : '#fff0f0', mid = gr ? '#4dff86' : '#ff3d3d', hot = gr ? '#b6ffcf' : '#ffb0b0';
+  const glow = gr ? '80,255,140' : '255,60,60';
+  const Wd = Math.max(3, w || 8), h = yBot - yTop;
+  const pulse = 0.5 + 0.5 * Math.sin(t * 17);
+  const X = Math.round(x);
+  ctx.save();
+  // soft glow: three widening bands, then the solid beam, then the white core
+  ctx.fillStyle = 'rgba(' + glow + ',' + (0.10 + 0.04 * pulse).toFixed(3) + ')'; ctx.fillRect(Math.round(X - Wd * 2.1), yTop, Math.round(Wd * 4.2), h);
+  ctx.fillStyle = 'rgba(' + glow + ',' + (0.16 + 0.05 * pulse).toFixed(3) + ')'; ctx.fillRect(Math.round(X - Wd * 1.25), yTop, Math.round(Wd * 2.5), h);
+  fpx(ctx, X - Wd * 0.62, yTop, Wd * 1.24, h, mid);
+  fpx(ctx, X - Wd * 0.62, yTop, Math.max(2, Wd * 0.22), h, hot);
+  const cw = Math.max(2, Math.round(Wd * 0.3 + pulse * 2));
+  fpx(ctx, X - cw / 2, yTop, cw, h, core);
+  // travelling pulse + horizontal flicker bands
+  const py = yTop + ((t * 520) % Math.max(1, h));
+  fpx(ctx, X - Wd * 0.8, py, Wd * 1.6, 7, 'rgba(255,255,255,0.55)');
+  fpx(ctx, X - Wd * 0.5, py + 3, Wd, 3, 'rgba(255,255,255,0.8)');
+  for (let i = 0; i < 9; i++) {
+    const fy = yTop + ((i * 97 + t * 340) % Math.max(1, h));
+    fpx(ctx, X - Wd * 0.6, fy, Wd * 1.2, 2, i % 2 ? hot : mid);
+  }
+  // sparks crawling up the beam
+  for (let i = 0; i < 7; i++) {
+    const ph = (t * 1.35 + i / 7) % 1, sy = yBot - ph * h;
+    const sx = X + Math.sin(i * 2.7 + t * 9) * Wd * 0.95;
+    ctx.globalAlpha = 0.35 + 0.65 * (1 - ph); twinkle(ctx, sx, sy, 1 + (i % 2), i % 3 ? core : hot); ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+// burst where the beam lands: scorch, expanding rings, white bloom, flying sparks
+function laserImpact(ctx, x, y, t, col) {
+  const gr = col === 'green', glow = gr ? '80,255,140' : '255,60,60';
+  const mid = gr ? '#4dff86' : '#ff3d3d';
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+  ctx.fillStyle = 'rgba(20,10,10,0.45)';
+  for (let dy = -2; dy <= 2; dy++) { const hw = Math.round(Math.sqrt(Math.max(0, 4 - dy * dy)) * 8); ctx.fillRect(-hw, dy, hw * 2, 1); }
+  for (let i = 0; i < 3; i++) {
+    const ph = (t * 1.4 + i / 3) % 1, r = 4 + ph * (20 + i * 6), a = (1 - ph) * 0.5;
+    ctx.fillStyle = 'rgba(' + glow + ',' + a.toFixed(3) + ')';
+    for (let dy = -r; dy <= r; dy += 3) { const hw = Math.round(Math.sqrt(Math.max(0, r * r - dy * dy))); ctx.fillRect(-hw, Math.round(dy * 0.6) - 2, hw * 2, 3); }
+  }
+  const br = 5 + Math.round(3 * Math.abs(Math.sin(t * 26)));
+  disc(ctx, 0, -2, br, mid); disc(ctx, 0, -2, Math.max(2, br - 3), '#ffffff');
+  ctx.fillStyle = mid;
+  for (let i = 0; i < 8; i++) {
+    const ph = (t * 1.9 + i / 8) % 1, a = i * 0.785 + t * 2.2, d = 6 + ph * 30;
+    ctx.globalAlpha = 1 - ph;
+    twinkle(ctx, Math.cos(a) * d, Math.sin(a) * d * 0.55 - 2, 1 + (i % 2), i % 3 ? '#ffe9a8' : '#ffffff');
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+// flat pressure mine sitting on the ground at (x,y). armed: red blink; unarmed: dim.
+function drawMine(ctx, x, y, armed, t) {
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+  const bl = armed && Math.sin(t * 7.5) > 0.15;
+  if (armed) {   // faint warning glow on the ground
+    ctx.fillStyle = 'rgba(255,60,60,' + (bl ? 0.20 : 0.08) + ')';
+    for (let dy = -1; dy <= 2; dy++) { const hw = 16 + dy * 2; ctx.fillRect(-hw, dy * 2, hw * 2, 2); }
+  }
+  // prongs / whiskers
+  ctx.fillStyle = '#454c5c';
+  ctx.fillRect(-13, -7, 2, 5); ctx.fillRect(11, -7, 2, 5); ctx.fillRect(-1, -9, 2, 7);
+  ctx.fillStyle = '#14172b'; ctx.fillRect(-14, -8, 4, 2); ctx.fillRect(10, -8, 4, 2); ctx.fillRect(-2, -10, 4, 2);
+  // flat disc body
+  for (let dy = -3; dy <= 2; dy++) {
+    const hw = [8, 13, 15, 15, 12, 6][dy + 3];
+    ctx.fillStyle = '#14172b'; ctx.fillRect(-hw, dy, hw * 2, 1);
+    ctx.fillStyle = dy < -1 ? '#5a6274' : dy < 1 ? '#454c5c' : '#222733';
+    ctx.fillRect(-hw + 1, dy, hw * 2 - 2, 1);
+  }
+  ctx.fillStyle = '#5a6274'; ctx.fillRect(-11, -2, 22, 1);
+  ctx.fillStyle = '#14172b'; [-10, -5, 5, 9].forEach(bx => ctx.fillRect(bx, -1, 2, 2));
+  // telltale light
+  ctx.fillStyle = '#14172b'; ctx.fillRect(-4, -2, 8, 5);
+  ctx.fillStyle = armed ? (bl ? '#ff2a2a' : '#5c0f12') : '#3a1418';
+  ctx.fillRect(-2, -1, 4, 3);
+  if (bl) { ctx.fillStyle = 'rgba(255,70,70,0.5)'; ctx.fillRect(-3, -2, 6, 5); twinkle(ctx, 0, 0, 2, '#ffb0b0'); }
+  ctx.restore();
+}
+// memory-wipe beam (white/cyan flash, spiral sparkle) from (x1,y1) to (x2,y2)
+function neuralBeam(ctx, x1, y1, x2, y2, t) {
+  const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy), a = Math.atan2(dy, dx);
+  if (L < 1) return;
+  const fl = 0.55 + 0.45 * Math.sin(t * 42);
+  ctx.save(); ctx.translate(Math.round(x1), Math.round(y1)); ctx.rotate(a);
+  ctx.fillStyle = 'rgba(120,240,255,0.13)'; ctx.fillRect(0, -8, L, 16);
+  ctx.fillStyle = 'rgba(150,250,255,0.22)'; ctx.fillRect(0, -4, L, 8);
+  ctx.fillStyle = 'rgba(210,255,255,' + (0.5 + 0.4 * fl).toFixed(3) + ')'; ctx.fillRect(0, -2, L, 4);
+  fpx(ctx, 0, -1, L, 2, '#ffffff');
+  // spiral sparkle: dots orbiting the axis, drifting outward along it
+  for (let i = 0; i < 14; i++) {
+    const u = ((t * 1.7 + i / 14) % 1) * L;
+    const ang = i * 0.9 + t * 16, rad = 3 + 2.5 * Math.sin(t * 12 + i);
+    const sy = Math.sin(ang) * rad, sx = u;
+    ctx.globalAlpha = 0.35 + 0.65 * Math.sin(Math.PI * u / L);
+    twinkle(ctx, sx, sy, 1, i % 2 ? '#ffffff' : '#8ff0ff');
+    ctx.globalAlpha = 1;
+  }
+  ctx.restore();
+}
+// arrival burst for the teleport / mind-wipe: rotating star + expanding rings + orbiting dots
+function neuralSwirl(ctx, x, y, t) {
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+  for (let i = 0; i < 3; i++) {
+    const ph = (t * 1.5 + i / 3) % 1, r = 3 + ph * 18;
+    ctx.strokeStyle = 'rgba(150,240,255,' + ((1 - ph) * 0.7).toFixed(3) + ')';
+    ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, r, 0, 6.2832); ctx.stroke();
+  }
+  const rot = t * 5;
+  for (let i = 0; i < 4; i++) {
+    const a = rot + i * Math.PI / 2, d = 7 + 2 * Math.sin(t * 9 + i);
+    twinkle(ctx, Math.cos(a) * d, Math.sin(a) * d, i % 2 ? 4 : 3, '#ffffff');
+  }
+  for (let i = 0; i < 8; i++) {
+    const ph = (t * 1.2 + i / 8) % 1, a = i * 0.785 - rot, d = 4 + ph * 16;
+    ctx.globalAlpha = 1 - ph; twinkle(ctx, Math.cos(a) * d, Math.sin(a) * d, 1, '#8ff0ff'); ctx.globalAlpha = 1;
+  }
+  disc(ctx, 0, 0, 3 + Math.round(1.5 * Math.abs(Math.sin(t * 20))), '#ffffff');
+  ctx.restore();
 }
 
 // ---------- terrain ----------
@@ -711,5 +1025,6 @@ function drawSleigh(ctx, s, t, sideArg) {
   ctx.restore();
 }
 
-return { drawNadeFuse, drawCrate, setWorld, W, H, WATER, TEAM, TEAM_NAMES, BASE, rng, drawElfBody, drawArmWeapon, drawBino, muzzle, weaponIcon, elfPreview, drawProj, rocketTrail, rocketFlame, buildTerrain, carve, buildBackdrop, drawBackdrop, drawWater, makeProps, drawProp, drawSleigh, propCanvas, flagCanvas };
+return { drawNadeFuse, drawCrate, setWorld, W, H, WATER, TEAM, TEAM_NAMES, BASE, rng, drawElfBody, drawArmWeapon, drawBino, muzzle, weaponIcon, elfPreview, elfCanvas, drawProj, rocketTrail, rocketFlame, buildTerrain, carve, buildBackdrop, drawBackdrop, drawWater, makeProps, drawProp, drawSleigh, propCanvas, flagCanvas,
+  satellite, laserBeam, laserImpact, drawMine, neuralBeam, neuralSwirl, SIDE_OF };
 })();
