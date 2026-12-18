@@ -1,7 +1,9 @@
 'use strict';
 // Jingle Shells art: procedural 8-bit sprites, terrain texture, backdrop, props. No external assets.
 window.Art = (() => {
-const W = 1600, H = 900, WATER = 840;
+// world size: the server's start message sets this (setWorld), the values here are the v2 defaults
+let W = 2400, H = 1200, WATER = 1120;
+function setWorld(w, h, wa) { W = w; H = h; WATER = wa; }
 let TEAM = null;
 const hex2rgb = h => { const n = parseInt(h.slice(1), 16); return [n >> 16, (n >> 8) & 255, n & 255]; };
 const sh = (h, a) => { const f = v => Math.max(0, Math.min(255, v + a)); return '#' + hex2rgb(h).map(v => f(v).toString(16).padStart(2, '0')).join(''); };
@@ -141,17 +143,56 @@ const WEAP = {
   wall: { px: 2, py: 2, rows: ['wwwwww', 'wuuuuw', 'wuwwuw', 'wuuuuw', 'wwwwww'] },
   dash: { px: 1, py: 2, rows: ['..gg....', '...ggg..', 'gggggggg', '...ggg..', '..gg....'] },
   bino: { px: 0, py: 2, rows: ['kkk.kkk', 'kKkkkKk', 'kkk.kkk', 'uuu.uuu'] },
+  // bazooka: comically long green-grey tube, flared back bell, candy-cane bands, grey muzzle.
+  // px/py = the hand grip, so the tube hangs way past both ends of the elf.
+  bazooka: { px: 21, py: 5, rows: [
+    'oGooo................oKkkKo..........',
+    'oGGGooooooooooooooooooKKKKoooooooooo.',
+    'okGGggWWWWwrrwwrrwwWWWWWWWWWWWyWWKKo.',
+    'okGGggggggwrrwwrrwwgggggggggggyWWKKoo',
+    'okGGggggggrrwwrrwwrgggggggggggyKKKKko',
+    'okGGggggggrrwwrrwwrgggggggggggyKKKKko',
+    'okGGggggggrwwrrwwrrgggggggggggyKKKKko',
+    'okGGggGGGGrwwrrwwrrGGGGGGGGGGGyKKKKoo',
+    'oGGGooooooooooooooooKKkooooooooooooo.',
+    'oGooo..............okkko.............',
+    'ooo................okkko.............',
+    '...................ooooo.............'],
+    icon: [
+    'oGooo.....oKkkKo......',
+    'oGGGoooooooKKKKooooo..',
+    'okGGggwrrwwWWWWyWWKo..',
+    'okGGggwrrwwggggyWWKoo.',
+    'okGGggrrwwrggggyKKKko.',
+    'okGGggrrwwrggggyKKKko.',
+    'okGGggrwwrrGGGGyKKKoo.',
+    'oGGGooooKKkooooooooo..',
+    'oGooo..okkko..........',
+    'ooo....okkko..........',
+    '.......ooooo..........'] },
 };
 const wCache = {};
-function weaponCanvas(k, sc) { const key = k + sc; return wCache[key] || (wCache[key] = make(WEAP[k].rows, BASE, sc || 2)); }
+function weaponCanvas(k, sc, rows) { const key = k + sc + (rows ? '*' : ''); return wCache[key] || (wCache[key] = make(rows || WEAP[k].rows, BASE, sc || 2)); }
 function drawArmWeapon(ctx, x, y, f, aimRad, key, team, kick) {
   // shoulder pivot at (x, y-18); aimRad >0 points up
   ctx.save(); ctx.translate(Math.round(x), Math.round(y - 18)); ctx.scale(f, 1); ctx.rotate(-aimRad);
   const tc = TEAM[team] || TEAM.red;
   ctx.translate(-(kick || 0), 0);
-  ctx.fillStyle = BASE.o; ctx.fillRect(-1, -3, 12, 6);
-  ctx.fillStyle = tc; ctx.fillRect(0, -2, 9, 4);
-  ctx.fillStyle = BASE.s; ctx.fillRect(8, -2, 3, 4);
+  if (key === 'bazooka') {
+    // both hands up under the tube + a padded shoulder rest, so the huge tube looks carried
+    ctx.fillStyle = BASE.o; ctx.fillRect(-2, -7, 15, 12);
+    ctx.fillStyle = tc; ctx.fillRect(-1, -6, 13, 10);
+    ctx.fillStyle = BASE.W; ctx.fillRect(-1, -6, 13, 2);
+    ctx.fillStyle = BASE.o; ctx.fillRect(7, -6, 7, 9);
+    ctx.fillStyle = BASE.s; ctx.fillRect(8, -5, 5, 7);
+    ctx.fillStyle = BASE.S; ctx.fillRect(8, 0, 5, 2);
+    ctx.fillStyle = BASE.o; ctx.fillRect(-6, -6, 6, 8);
+    ctx.fillStyle = BASE.k; ctx.fillRect(-5, -5, 5, 6);
+  } else {
+    ctx.fillStyle = BASE.o; ctx.fillRect(-1, -3, 12, 6);
+    ctx.fillStyle = tc; ctx.fillRect(0, -2, 9, 4);
+    ctx.fillStyle = BASE.s; ctx.fillRect(8, -2, 3, 4);
+  }
   const w = WEAP[key] || WEAP.rifle, c = weaponCanvas(key in WEAP ? key : 'rifle', 2);
   ctx.drawImage(c, 9 - w.px * 2, -w.py * 2 - 1);
   ctx.restore();
@@ -163,7 +204,7 @@ function drawBino(ctx, x, y, f) {
   ctx.fillStyle = BASE.o; ctx.fillRect(-1 + 4, -23, 7, 3); ctx.fillStyle = BASE.s; ctx.fillRect(5, -24, 5, 3);
   ctx.restore();
 }
-function weaponIcon(k) { const c = weaponCanvas(k, 3), o = cv(64, 40), x = o.getContext('2d'); x.imageSmoothingEnabled = false; const s = Math.min(1, 60 / c.width, 36 / c.height); x.drawImage(c, (64 - c.width * s) / 2, (40 - c.height * s) / 2, c.width * s, c.height * s); return o.toDataURL(); }
+function weaponIcon(k) { const c = weaponCanvas(k, 3, WEAP[k] && WEAP[k].icon), o = cv(64, 40), x = o.getContext('2d'); x.imageSmoothingEnabled = false; const s = Math.min(1, 60 / c.width, 36 / c.height); x.drawImage(c, (64 - c.width * s) / 2, (40 - c.height * s) / 2, c.width * s, c.height * s); return o.toDataURL(); }
 function elfPreview(team, role, doc) { const c = elfCanvas(team, role, doc, 0, 3), o = cv(c.width, c.height); o.getContext('2d').drawImage(c, 0, 0); return o.toDataURL(); }
 
 // ---------- projectiles ----------
@@ -176,16 +217,76 @@ const PROJ = {
   mint: ['.rrw.', 'rwwrw', 'wrrwr', 'rwwrw', '.wrr.'],
   nade: ['..yy..', '.rrrr.', 'rwrrgr', 'rrrwrr', 'rgrrrr', '.rrrr.'],
   drone: ['k.....k', 'kk.k.kk', '.kkkkk.', '..kwk..', '.kkkkk.', '..y.y..'],
+  // 'rocket': the bazooka round — ~3x the mortar shell, candy-striped body, gold nose cone.
+  // Drawn nose-right at 3x (72x42), rotated to the velocity angle.
+  rocket: [
+    '.oooooo.................',
+    '.orKKKo.......ooo.......',
+    '.orKKKoooooooooyoo......',
+    '.oorrwwrrwwrrwwAyooo....',
+    'ooorwwrrwwrrwwryAyyooo..',
+    'oKKwwrrwwrrwwrryyAyyyooo',
+    'okkwrrwwrrwwrrwyyyAyyyyo',
+    'okkrrwwrrwwrrwwyyyyyyyyo',
+    'okkrwwrrwwrrwwryyyyyyooo',
+    'ooowwrrwwrrwwrryyyyooo..',
+    '.oowrrwwrrwwrrwyyooo....',
+    '.orKKKoooooooooyoo......',
+    '.orKKKo.......ooo.......',
+    '.oooooo.................'],
 };
 const pCache = {};
+// animated exhaust flame for the rocket, drawn in the rotated frame, tail at -back
+function rocketFlame(ctx, t, back) {
+  const f1 = 0.5 + 0.5 * Math.sin(t * 47), f2 = 0.5 + 0.5 * Math.sin(t * 31 + 1.7);
+  const L = 16 + 12 * f1;
+  const layers = [[L, 8, '#ff7a1c'], [L * 0.72, 5.5, '#ffb63a'], [L * 0.42, 3, '#fff3c0']];
+  for (let li = 0; li < layers.length; li++) {
+    const [len, wid, col] = layers[li];
+    ctx.fillStyle = col;
+    const step = 3;
+    for (let i = 0; i < len; i += step) {
+      const u = i / len;
+      const hw = Math.max(1, Math.round(wid * (1 - u) + f2 * (1 - u) * 1.5));
+      ctx.fillRect(-back - i - step, -hw, step + 1, hw * 2);
+    }
+  }
+}
 function drawProj(ctx, k, x, y, a, t) {
   const rows = PROJ[k]; if (!rows) return;
-  const sc = k === 'bullet' ? 2 : k === 'pellet' ? 1.5 : k === 'mint' ? 2 : 2;
+  const sc = k === 'bullet' ? 2 : k === 'pellet' ? 1.5 : k === 'mint' ? 2 : k === 'rocket' ? 3 : 2;
   const c = pCache[k] || (pCache[k] = make(rows, BASE, 1));
   ctx.save(); ctx.translate(Math.round(x), Math.round(y));
+  if (k === 'rocket') {
+    ctx.rotate(a);                                   // nose follows the velocity angle
+    rocketFlame(ctx, t, c.width * 1.5);
+    ctx.scale(3, 3); ctx.drawImage(c, -c.width / 2, -c.height / 2); ctx.restore(); return;
+  }
   if (k === 'bullet') ctx.rotate(a); else if (k === 'mint') ctx.rotate(t * 20); else if (k === 'pellet') ctx.rotate(t * 14 + x); else if (k === 'nade') ctx.rotate(t * 9); else if (k === 'mortar') ctx.rotate(t * 7); else if (k === 'gift') ctx.rotate(Math.sin(t * 6 + x) * 0.4);
   if (k === 'drone') { ctx.scale(Math.cos(a) >= 0 ? 1 : -1, 1); const bl = Math.sin(t * 60) > 0 ? 1 : -1; ctx.fillStyle = '#e8f0ff'; ctx.fillRect(-12, -9, 8 + bl * 2, 2); ctx.fillRect(4, -9, 8 - bl * 2, 2); }
   ctx.scale(sc, sc); ctx.drawImage(c, -c.width / 2, -c.height / 2); ctx.restore();
+}
+// Call once per frame per live rocket, BEFORE Art.drawProj: smoke puffs + sparks streaming
+// behind it. Stateless (phase comes from t), so the client keeps no particle list.
+function rocketTrail(ctx, x, y, a, t, scale) {
+  const L = scale || 1, back = 24 * L;
+  const dx = -Math.cos(a), dy = -Math.sin(a);          // straight out of the nozzle
+  const px = -dy, py = dx;                             // sideways
+  for (let i = 0; i < 10; i++) {
+    const age = (t * 1.5 + i / 10) % 1;                // 0 = fresh, 1 = gone
+    const d = back + age * 74 * L;
+    const sway = Math.sin(t * 2.6 + i * 2.1) * 9 * age, sway2 = Math.cos(t * 2.1 + i * 1.7) * 9 * age;
+    const cx = x + dx * d + px * sway + sway2 * 0.35, cy = y + dy * d + py * sway + sway2 * 0.35;
+    const r = Math.round((3 + 13 * age) * L), al = 0.62 * (1 - age * 0.9);
+    ctx.fillStyle = 'rgba(198,210,230,' + (al * 0.5).toFixed(3) + ')'; ctx.fillRect(Math.round(cx) - r, Math.round(cy) - r, r * 2, r * 2);
+    ctx.fillStyle = 'rgba(224,233,246,' + (al * 0.72).toFixed(3) + ')'; ctx.fillRect(Math.round(cx) - r + 2, Math.round(cy) - r + 2, r * 2 - 4, r * 2 - 4);
+    if (r > 5) { ctx.fillStyle = 'rgba(246,250,255,' + (al * 0.85).toFixed(3) + ')'; ctx.fillRect(Math.round(cx) - r + 4, Math.round(cy) - r + 4, r * 2 - 8, r * 2 - 8); }
+  }
+  for (let i = 0; i < 5; i++) {
+    const age = (t * 3.4 + i / 5) % 1, d = 14 * L + age * 46 * L, s = Math.max(1, Math.round(3 * L * (1 - age)));
+    ctx.fillStyle = age < 0.45 ? '#fff3c0' : age < 0.75 ? '#ffb63a' : '#ff7a1c';
+    ctx.fillRect(Math.round(x + dx * d + Math.sin(i * 7.3 + t * 6) * 7), Math.round(y + dy * d + Math.cos(i * 5.1 + t * 5.2) * 7), s, s);
+  }
 }
 function drawNadeFuse(ctx, x, y, fuse, t) {
   ctx.save(); ctx.translate(Math.round(x), Math.round(y));
@@ -281,30 +382,39 @@ function carve(tctx, cx, cy, r) {
 let SKY = null, LAYERS = null;
 function buildBackdrop(seed) {
   const r = rng(seed ^ 0x5eed);
-  SKY = cv(W, H); let x = SKY.getContext('2d');
+  // everything below is authored in the original 1600x900 space and scaled to the real world,
+  // so the sky, the moon and the three parallax ridges grow with it and keep their proportions
+  const OW = 1600, OH = 900, kx = W / OW, ky = H / OH;
+  const sc = g => g.setTransform(kx, 0, 0, ky, 0, 0);
+  SKY = cv(W, H); let x = SKY.getContext('2d'); sc(x);
   const stops = ['#060a22', '#0a1236', '#0f1b4b', '#16276a', '#213a86', '#2f509f', '#456bb3', '#6a8cc8', '#92b0d9'];
-  stops.forEach((c, i) => { x.fillStyle = c; x.fillRect(0, i * 100, W, 101); });
-  for (let i = 0; i < 170; i++) { x.fillStyle = r() < 0.2 ? '#ffe9a8' : '#ffffff'; const s = r() < 0.15 ? 3 : 2; x.fillRect(Math.floor(r() * W), Math.floor(r() * 460), s, s); }
-  for (let ax = 0; ax < W; ax += 4) { const ay = 150 + 45 * Math.sin(ax * 0.006) + 20 * Math.sin(ax * 0.021 + 1); for (let k = 0; k < 16; k++) { x.fillStyle = 'rgba(90,255,180,' + (0.2 - k * 0.012).toFixed(3) + ')'; x.fillRect(ax, Math.round(ay / 4) * 4 + k * 4, 4, 4); } }
+  stops.forEach((c, i) => { x.fillStyle = c; x.fillRect(0, i * 100, OW, 101); });
+  for (let i = 0; i < 170; i++) { x.fillStyle = r() < 0.2 ? '#ffe9a8' : '#ffffff'; const s = r() < 0.15 ? 3 : 2; x.fillRect(Math.floor(r() * OW), Math.floor(r() * 460), s, s); }
+  for (let ax = 0; ax < OW; ax += 4) { const ay = 150 + 45 * Math.sin(ax * 0.006) + 20 * Math.sin(ax * 0.021 + 1); for (let k = 0; k < 16; k++) { x.fillStyle = 'rgba(90,255,180,' + (0.2 - k * 0.012).toFixed(3) + ')'; x.fillRect(ax, Math.round(ay / 4) * 4 + k * 4, 4, 4); } }
   x.fillStyle = '#f2efd2'; x.beginPath(); for (let dy = -42; dy <= 42; dy += 2) { const dx = Math.floor(Math.sqrt(42 * 42 - dy * dy)); x.rect(1350 - dx, 120 + dy, dx * 2, 2); } x.fill();
   x.fillStyle = '#d3d0b0'; [[1335, 108, 10], [1368, 130, 7], [1348, 140, 5]].forEach(([cx, cy, rr]) => { for (let dy = -rr; dy <= rr; dy += 2) { const dx = Math.floor(Math.sqrt(rr * rr - dy * dy)); x.fillRect(cx - dx, cy + dy, dx * 2, 2); } });
+  x.setTransform(1, 0, 0, 1, 0, 0);
   LAYERS = [];
-  const mk = (f, fn) => { const c = cv(W, H); fn(c.getContext('2d')); LAYERS.push({ f, c }); };
-  mk(0.1, g => { for (let ux = 0; ux < W; ux += 12) { const h = 360 + 90 * Math.sin(ux * 0.004 + 1) + 55 * Math.sin(ux * 0.013) + 20 * Math.sin(ux * 0.05); const y = Math.round(h / 12) * 12; g.fillStyle = '#243268'; g.fillRect(ux, y, 12, H - y); g.fillStyle = '#9fb4de'; g.fillRect(ux, y, 12, h < 400 ? 24 : 12); } });
+  const mk = (f, fn) => { const c = cv(W, H), g = c.getContext('2d'); sc(g); fn(g); LAYERS.push({ f, c }); };
+  mk(0.1, g => { for (let ux = 0; ux < OW; ux += 12) { const h = 360 + 90 * Math.sin(ux * 0.004 + 1) + 55 * Math.sin(ux * 0.013) + 20 * Math.sin(ux * 0.05); const y = Math.round(h / 12) * 12; g.fillStyle = '#243268'; g.fillRect(ux, y, 12, OH - y + 4); g.fillStyle = '#9fb4de'; g.fillRect(ux, y, 12, h < 400 ? 24 : 12); } });
   mk(0.25, g => {
-    for (let ux = 0; ux < W; ux += 30) { const h = 600 + 20 * Math.sin(ux * 0.01); g.fillStyle = '#16204a'; g.fillRect(ux, h, 30, H - h); }
+    for (let ux = 0; ux < OW; ux += 30) { const h = 600 + 20 * Math.sin(ux * 0.01); g.fillStyle = '#16204a'; g.fillRect(ux, h, 30, OH - h + 4); }
     g.fillStyle = '#16204a';
-    for (let t = 0; t < 70; t++) { const tx = Math.floor(r() * W), th = 40 + Math.floor(r() * 50), by = 610; for (let rw = 0; rw < th; rw += 4) { const hw = Math.floor(2 + rw * 0.28); g.fillRect(tx - hw, by - th + rw, hw * 2, 4); } }
+    for (let t = 0; t < 70; t++) { const tx = Math.floor(r() * OW), th = 40 + Math.floor(r() * 50), by = 610; for (let rw = 0; rw < th; rw += 4) { const hw = Math.floor(2 + rw * 0.28); g.fillRect(tx - hw, by - th + rw, hw * 2, 4); } }
     // Santa's workshop (far)
     g.fillStyle = '#1b2a5c'; g.fillRect(1020, 548, 150, 70); for (let q = 0; q < 8; q++) g.fillRect(1010 + q * 8, 540 + q * 4 - q * 4 + (q * 4), 150 - q * 16 + 20, 4);
     g.fillStyle = '#1b2a5c'; g.fillRect(1100, 500, 14, 50); g.fillRect(1010, 534, 170, 14);
     g.fillStyle = '#ffd25a'; [1036, 1066, 1096, 1126, 1146].forEach(wx => g.fillRect(wx, 568, 14, 16)); g.fillStyle = '#ff9a3a'; g.fillRect(1100, 590, 14, 28);
     g.fillStyle = 'rgba(200,215,255,.5)'; [[1104, 488], [1112, 472], [1124, 460]].forEach(([sx, sy]) => g.fillRect(sx, sy, 12, 8));
   });
-  mk(0.45, g => { for (let ux = 0; ux < W; ux += 10) { const h = 690 + 28 * Math.sin(ux * 0.006 + 2) + 12 * Math.sin(ux * 0.02); const y = Math.round(h / 10) * 10; g.fillStyle = '#3a5aa0'; g.fillRect(ux, y, 10, H - y); g.fillStyle = '#c4d6f4'; g.fillRect(ux, y, 10, 10); } });
+  mk(0.45, g => { for (let ux = 0; ux < OW; ux += 10) { const h = 690 + 28 * Math.sin(ux * 0.006 + 2) + 12 * Math.sin(ux * 0.02); const y = Math.round(h / 10) * 10; g.fillStyle = '#3a5aa0'; g.fillRect(ux, y, 10, OH - y + 4); g.fillStyle = '#c4d6f4'; g.fillRect(ux, y, 10, 10); } });
 }
 function drawBackdrop(ctx, cam) {
-  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = false; ctx.drawImage(SKY, 0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.imageSmoothingEnabled = false;
+  // cover-fit the sky to the viewport (keeps the moon round on any window shape)
+  const cw = ctx.canvas.width, ch = ctx.canvas.height, z = Math.max(cw / W, ch / H);
+  const sw = cw / z, sh = ch / z;
+  ctx.drawImage(SKY, (W - sw) / 2, (H - sh) / 2, sw, sh, 0, 0, cw, ch);
   ctx.setTransform(cam.z, 0, 0, cam.z, -cam.x * cam.z, -cam.y * cam.z);
   for (const L of LAYERS) ctx.drawImage(L.c, Math.round(cam.x * (1 - L.f)), Math.round(cam.y * (1 - L.f)));
 }
@@ -601,5 +711,5 @@ function drawSleigh(ctx, s, t, sideArg) {
   ctx.restore();
 }
 
-return { drawNadeFuse, drawCrate, W, H, WATER, TEAM, TEAM_NAMES, BASE, rng, drawElfBody, drawArmWeapon, drawBino, muzzle, weaponIcon, elfPreview, drawProj, buildTerrain, carve, buildBackdrop, drawBackdrop, drawWater, makeProps, drawProp, drawSleigh, propCanvas, flagCanvas };
+return { drawNadeFuse, drawCrate, setWorld, W, H, WATER, TEAM, TEAM_NAMES, BASE, rng, drawElfBody, drawArmWeapon, drawBino, muzzle, weaponIcon, elfPreview, drawProj, rocketTrail, rocketFlame, buildTerrain, carve, buildBackdrop, drawBackdrop, drawWater, makeProps, drawProp, drawSleigh, propCanvas, flagCanvas };
 })();

@@ -156,6 +156,91 @@ window.AudioMod = (function () {
     tone(ac, dest, t, 'square', 620, 900, 0.3, 0.09);
     nz(ac, dest, t, 0.3, 0.1, 'bandpass', 1200, 1800, 4);
   }
+  function fxBazooka(ac, dest, t) {
+    // THOOMP: the loudest thing in the game. Sub-bass drop, huge LP blast, mid crack,
+    // pressure thump, long rumble tail, then a soft back-blast whoosh.
+    tone(ac, dest, t, 'sine', 90, 22, 0.6, 1.67);                    // sub-bass drop
+    tone(ac, dest, t, 'triangle', 130, 34, 0.42, 0.88, 0.005);       // body of the thump
+    tone(ac, dest, t, 'sine', 58, 28, 0.28, 1.14, 0.02);             // pressure punch
+    nz(ac, dest, t, 0.55, 1.54, 'lowpass', 2400, 90);                // huge low-passed blast
+    nz(ac, dest, t, 0.09, 1.23, 'lowpass', 5200, 900);               // muzzle blast front
+    nz(ac, dest, t, 0.012, 0.84, 'bandpass', 2300, 1500, 1.2);       // sharp mid crack
+    nz(ac, dest, t, 0.05, 0.48, 'highpass', 3200, 1200);             // snap on top
+    nz(ac, dest, t, 1.9, 0.52, 'lowpass', 380, 60, 0, 0.10);         // long rumble tail
+    nz(ac, dest, t, 1.6, 0.40, 'lowpass', 300, 55, 0, 0.22);         // low body under the tail
+    nz(ac, dest, t, 0.9, 0.24, 'lowpass', 220, 40, 0, 0.55);         // tail swell
+    // back-blast: air sucked back out of the tube, gentle, slightly behind the shot
+    nz(ac, dest, t, 0.35, 0.16, 'bandpass', 700, 260, 0.7, 0.14);
+    nz(ac, dest, t, 0.22, 0.09, 'highpass', 1800, 900, 0, 0.22);
+    for (let i = 0; i < 4; i++) nz(ac, dest, t, 0.04, 0.10 - i * 0.015, 'bandpass', 1200 + Math.random() * 1400, 0, 3, 0.7 + Math.random() * 0.7);
+  }
+  // rocket in flight: quiet hiss/whoosh loop, keyed to a projectile handle
+  let whooshes = {};
+  // shared graph for the flight loop and its offline render
+  function whooshChain(ac, dest) {
+    const src = ac.createBufferSource(); src.buffer = noiseBuffer(ac, 4.0); src.loop = true;
+    const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = 0.8;
+    const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2400;
+    const g = ac.createGain(); g.gain.value = 0.0001;
+    const lfo = ac.createOscillator(), lg = ac.createGain();
+    lfo.type = 'sine'; lfo.frequency.value = 7.5; lg.gain.value = 260;
+    lfo.connect(lg); lg.connect(bp.frequency);
+    src.connect(bp); bp.connect(lp); lp.connect(g); g.connect(dest);
+    return { src: src, lfo: lfo, g: g };
+  }
+  function whooshStart(id) {
+    if (mode === 2) return null;
+    const ac = ensure(); if (!ac) return null;
+    const key = id === undefined ? 'default' : String(id);
+    if (whooshes[key]) return whooshes[key].h;
+    try {
+      const c = whooshChain(ac, bus), now = ac.currentTime;
+      c.g.gain.setValueAtTime(0.0001, now);
+      c.g.gain.linearRampToValueAtTime(0.055, now + 0.12);
+      c.src.start(now); c.lfo.start(now);
+      const h = { stop: function () { whooshStop(key); } };
+      whooshes[key] = { src: c.src, lfo: c.lfo, g: c.g, h: h };
+      return h;
+    } catch (e) { return null; }
+  }
+  function whooshStop(id) {
+    const key = id === undefined ? 'default' : String(id);
+    const w = whooshes[key]; if (!w) return;
+    delete whooshes[key];
+    try {
+      const ac = w.g.context, now = ac.currentTime;
+      w.g.gain.cancelScheduledValues(now);
+      w.g.gain.setValueAtTime(Math.max(0.0001, w.g.gain.value), now);
+      w.g.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      w.src.stop(now + 0.22); w.lfo.stop(now + 0.22);
+    } catch (e) { }
+  }
+  function fxRocketWhoosh(ac, dest, t) {
+    // offline-renderable version of the in-flight loop (same graph, 2 s with fades)
+    const c = whooshChain(ac, dest), d = 2.0;
+    c.g.gain.setValueAtTime(0.0001, t);
+    c.g.gain.linearRampToValueAtTime(0.055, t + 0.25);
+    c.g.gain.setValueAtTime(0.055, t + d - 0.35);
+    c.g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    c.src.start(t); c.lfo.start(t); c.src.stop(t + d + 0.05); c.lfo.stop(t + d + 0.05);
+  }
+  function fxBoomHuge(ac, dest, t) {
+    // the bazooka crater: everything boomBig does, doubled, plus a delayed echo boom
+    tone(ac, dest, t, 'sine', 140, 22, 1.5, 1.18);                   // main sub
+    tone(ac, dest, t, 'sine', 70, 18, 1.2, 0.86, 0.02);              // sub floor
+    tone(ac, dest, t, 'triangle', 90, 26, 1.0, 0.63, 0.01);
+    nz(ac, dest, t, 1.9, 1.06, 'lowpass', 4200, 80);                 // blast sweep
+    nz(ac, dest, t, 0.10, 0.71, 'highpass', 2000, 800);              // attack crack
+    nz(ac, dest, t, 0.22, 0.47, 'bandpass', 1400, 400, 0.7);         // body
+    nz(ac, dest, t, 3.2, 0.39, 'lowpass', 460, 50, 0, 0.18);         // long rumble
+    nz(ac, dest, t, 2.0, 0.17, 'lowpass', 260, 40, 0, 0.9);          // rumble swell
+    // echo boom, 0.42 s later, softer and darker
+    nz(ac, dest, t, 1.4, 0.39, 'lowpass', 1400, 70, 0, 0.42);
+    tone(ac, dest, t, 'sine', 90, 24, 0.9, 0.43, 0.42);
+    nz(ac, dest, t, 0.35, 0.31, 'lowpass', 900, 90, 0, 0.44);
+    for (let i = 0; i < 16; i++)                                     // debris crackle
+      nz(ac, dest, t, 0.03 + Math.random() * 0.04, 0.07 + Math.random() * 0.12, 'bandpass', 800 + Math.random() * 2600, 0, 3, 0.15 + Math.random() * 2.4);
+  }
   function fxBoom(ac, dest, t, r) {
     const big = (r === undefined ? 50 : r) >= 46, k = big ? 1 : 0.72;
     tone(ac, dest, t, 'sine', 120, 35, big ? 0.9 : 0.55, 0.95 * k);          // thump
@@ -236,7 +321,8 @@ window.AudioMod = (function () {
 
   const LIB = {
     kit: fxKit, rifle: fxRifle, pistol: fxPistol, shotgun: fxShotgun, mortar: fxMortar,
-    grenade: fxGrenade, drone: fxDrone, boomBig: fxBoom, boomSmall: fxBoom, crater: fxCrater,
+    bazooka: fxBazooka, rocketWhoosh: fxRocketWhoosh,
+    grenade: fxGrenade, drone: fxDrone, boomBig: fxBoom, boomHuge: fxBoomHuge, boomSmall: fxBoom, crater: fxCrater,
     hit: fxHit, dmg: fxDmg, jump: fxJump, splash: fxSplash, bells: fxBells, punch: fxPunch,
     heal: fxHeal, tp: fxTp, turn: fxTurn, drop: fxDrop, ping: fxPing, die: fxDie,
   };
@@ -391,13 +477,18 @@ window.AudioMod = (function () {
       if (w === 'pistol') play('pistol');
       else if (w === 'shotgun') play('shotgun');
       else if (w === 'mortar') play('mortar');
+      else if (w === 'bazooka') play('bazooka');
       else if (w === 'grenade') play('grenade');
       else if (w === 'teleport') play('tp');
       else if (w === 'airstrike') play('bells');
       else if (w === 'drones') play('drone');
       else play('rifle');
     },
-    boom: function (r) { play((r === undefined ? 50 : r) >= 46 ? 'boomBig' : 'boomSmall'); },
+    boom: function (r) { const d = (r === undefined ? 50 : r); play(d >= 90 ? 'boomHuge' : d >= 46 ? 'boomBig' : 'boomSmall'); },
+    // in-flight rocket loop, one per projectile id. Returns { stop() }; call
+    // rocketWhooshStop(id) to tear down by key. Silent, and never louder than ~0.05 gain.
+    rocketWhooshStart: function (id) { return whooshStart(id); },
+    rocketWhooshStop: function (id) { whooshStop(id); },
     crater: function () { play('crater'); },
     hit: function () { play('hit'); },
     dmg: function () { play('dmg'); },

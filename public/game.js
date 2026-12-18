@@ -1,9 +1,12 @@
 'use strict';
 // Jingle Shells client: 8-bit renderer with follow camera, input, audio, lobby.
 (() => {
-const W = 1600, H = 900, WATER = 840, DT = 1 / 60;
+// world size comes from the server's start message (setWorld); these are the v2 defaults
+let W = 2400, H = 1200, WATER = 1120;
+const DT = 1 / 60;
 const COLORS = Art.TEAM;
 const $ = id => document.getElementById(id);
+const ART = window.Art;
 const cv = $('cv'), ctx = cv.getContext('2d');
 const DOCS = {
   tinsel: ['Tinsel Recon', '+25% speed and walking range, high jump, 3 snowball teleports. Tool (T): Tinsel Grapple, hook a ledge and reel yourself up.'],
@@ -37,8 +40,8 @@ let elves = [], particles = [], fireballs = [], floaters = [];
 let curWL = WATER, wind = 0, shake = 0, lastBoom = { x: 0, y: 0, t: -9 };
 const keys = {};
 let aim = 30, power = 0, charging = false, curW = 'rifle', overview = false, lookKey = false, landing = null, dcTimer = null, hadSession = false;
-let mouse = { x: 800, y: 300 };
-const cam = { x: 0, y: 0, z: 1, fx: 800, fy: 450 };
+let mouse = { x: 1200, y: 400 };
+const cam = { x: 0, y: 0, z: 1, fx: 1200, fy: 600 };
 const snow = []; for (let i = 0; i < 110; i++) snow.push({ x: Math.random(), y: Math.random(), s: 20 + Math.random() * 40, z: Math.random() < .3 ? 3 : 2 });
 let clock = 0;
 
@@ -140,10 +143,10 @@ function buildMaps(el, onPick) {
   el.innerHTML = '';
   for (const [k, nm, ds] of MAPINFO) {
     const d = document.createElement('div'); d.className = 'mp'; d.dataset.m = k;
-    const c = document.createElement('canvas'); c.width = 160; c.height = 90; d.appendChild(c);
+    const c = document.createElement('canvas'); c.width = 160; c.height = 80; d.appendChild(c);
     const cx = c.getContext('2d'); cx.imageSmoothingEnabled = false;
-    if (k === 'random') { cx.fillStyle = '#16281f'; cx.fillRect(0, 0, 160, 90); cx.fillStyle = '#c9a24a'; cx.font = 'bold 64px Impact, sans-serif'; cx.textAlign = 'center'; cx.fillText('?', 80, 70); }
-    else { const im = new Image(); im.onload = () => cx.drawImage(im, 0, 0, 160, 90); im.src = '/mapimg/' + k + '.png'; }
+    if (k === 'random') { cx.fillStyle = '#16281f'; cx.fillRect(0, 0, 160, 80); cx.fillStyle = '#c9a24a'; cx.font = 'bold 58px Impact, sans-serif'; cx.textAlign = 'center'; cx.fillText('?', 80, 64); }
+    else { const im = new Image(); im.onload = () => cx.drawImage(im, 0, 0, 160, 80); im.src = '/mapimg/' + k + '.png'; }
     d.insertAdjacentHTML('beforeend', '<b>' + nm + '</b><small>' + ds + '</small>');
     d.onclick = () => { if (d.classList.contains('ro')) return; selMap = k; localStorage.setItem('js_map', k); onPick(); refreshPickers(); };
     el.appendChild(d);
@@ -253,6 +256,7 @@ function gcarve(cx, cy, r) {
 const gsolid = (x, y) => { x = Math.floor(x); y = Math.floor(y); return x >= 0 && x < W && y >= 0 && y < H && grid[y * W + x] === 1; };
 function startGame(m) {
   G = m; snap = null; elves = []; particles = []; fireballs = []; floaters = [];
+  if (m.W && m.H) { W = m.W; H = m.H; WATER = m.WATER; ART.setWorld(W, H, WATER); }
   grid = new Uint8Array(W * H);
   for (let x = 0; x < W; x++) { const c = m.spans[x]; for (let i = 0; i < c.length; i += 2) for (let y = c[i]; y < c[i + 1]; y++) grid[y * W + x] = 1; }
   terrain = Art.buildTerrain(m.spans, m.seed, m.bridges); tctx = terrain.getContext('2d', { willReadFrequently: true });
@@ -479,7 +483,7 @@ function predictShot(el, pw) {
 }
 // ---------- zoom preference: 0 close, 1 normal, 2 wide ----------
 let zoomPref = +(localStorage.getItem('js_zoom') || 1);
-const ZMUL = [1.15, 0.9, 0.62];
+const ZMUL = [1.15, 0.9, 0.56];   // wide zoom reaches ~92% of the wider world
 function setZoom(d) { zoomPref = Math.max(0, Math.min(2, zoomPref - d)); localStorage.setItem('js_zoom', zoomPref); const b = $('banner'); b.textContent = 'ZOOM: ' + ['CLOSE', 'NORMAL', 'WIDE'][zoomPref]; b.style.borderColor = '#fff'; b.classList.remove('show'); void b.offsetWidth; b.classList.add('show'); }
 // ---------- camera ----------
 function updateCam(dt) {
@@ -621,8 +625,9 @@ function drawAimAssist(i, r, t) {
   if (w === 'dash') { for (let k = 1; k <= 6; k++) { const x = Math.round(r.x + te.f * (24 + k * 26)), y = Math.round(r.y) - 22; ctx.fillStyle = 'rgba(42,157,75,' + (1 - k / 8).toFixed(2) + ')'; ctx.fillRect(x - te.f * 3, y - 6, 4, 12); ctx.fillRect(x, y - 3, 4, 6); } }
   if (w === 'airstrike') {
     const hcq = G.squads[mySq()].doctrine === 'command' && snap.sq[mySq()].off, sp = hcq ? 40 : 92, nn = hcq ? 3 : 2;
-    for (let k = -nn; k <= nn; k++) { const x = mouse.x + k * sp; for (let y = 190; y < curWL; y += 14) { ctx.fillStyle = 'rgba(255,90,90,.7)'; ctx.fillRect(Math.round(x) - 1, y, 2, 6); } ctx.fillStyle = '#ff5050'; ctx.fillRect(Math.round(x) - 6, 180, 12, 3); }
-    text('TARGET', mouse.x, 168, '#ffd23f', 12);
+    const tx0 = Math.max(60, Math.min(W - 60, mouse.x));   // same clamp the server applies
+    for (let k = -nn; k <= nn; k++) { const x = Math.max(20, Math.min(W - 20, tx0 + k * sp)); for (let y = 190; y < curWL; y += 14) { ctx.fillStyle = 'rgba(255,90,90,.7)'; ctx.fillRect(Math.round(x) - 1, y, 2, 6); } ctx.fillStyle = '#ff5050'; ctx.fillRect(Math.round(x) - 6, 180, 12, 3); }
+    text('TARGET', tx0, 168, '#ffd23f', 12);
   }
 }
 function drawSnow(dt) {
@@ -690,5 +695,5 @@ function frame(now) {
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-window.__js = { get G() { return G; }, get snap() { return snap; }, get cam() { return cam; }, get power() { return power; }, get curW() { return curW; }, get aim() { return aim; }, get charging() { return charging; } };
+window.__js = { world: () => ({ W, H, WATER }), get G() { return G; }, get snap() { return snap; }, get cam() { return cam; }, get power() { return power; }, get curW() { return curW; }, get aim() { return aim; }, get charging() { return charging; } };
 })();

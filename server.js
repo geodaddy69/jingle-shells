@@ -7,7 +7,7 @@ const { WebSocketServer } = require('ws');
 const { v4: uuid } = require('uuid');
 
 const PORT = process.env.PORT || 3000;
-const W = 1600, H = 900, WATER = 840;
+const W = 2400, H = 1200, WATER = 1120;   // world is 1.5x wider and 1.33x taller than v1; water line scaled with it
 const GRAV = 1000;          // elf gravity px/s^2
 const SHELL_GRAV = 600;     // mortar / snowball gravity
 const TURN_TIME = +process.env.JS_TURN_TIME || 30, RETREAT_TIME = 3;
@@ -47,7 +47,7 @@ const LINES = {
   last: ['TELL SANTA... I DID MY BEST... AND I WANT A MEDAL.', 'AVENGE ME... AND MY BERET!', 'I REGRET NOTHING... EXCEPT THE FRUITCAKE.', 'TELL THE REINDEER... I WAS MERRY...', 'PROMOTE PRIVATE JANGLE... HE\'S THE ONLY ONE LEFT...'],
   win: ['PEACE ON EARTH — AND WE WERE THE ONES WHO MADE IT.', 'SILENT NIGHT. FINALLY.', 'ALL IS CALM. ALL IS BRIGHT. ALL IS OURS.', 'MERRY CHRISTMAS, YOU MAGNIFICENT BASTARDS!'],
 };
-const SD_ROUNDS = +process.env.JS_SD_ROUNDS || 6, SD_STEP = 26, SD_MIN = 300, RECONNECT_MS = 60000;
+const SD_ROUNDS = +process.env.JS_SD_ROUNDS || 6, SD_STEP = 34, SD_MIN = 400, RECONNECT_MS = 60000;   // scaled with H: the flood still takes ~21 rounds to bottom out
 const TAUNTS = ['MERRY CHRISTMAS, LOSERS!', 'YOU ARE ON THE NAUGHTY LIST!', 'COAL FOR YOU!', 'HO HO HO... NO.'];
 
 // ---------- terrain ----------
@@ -105,58 +105,115 @@ function tunnel(grid, x0, y0, x1, y1, r) {
   const n = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 3);
   for (let i = 0; i <= n; i++) carve(grid, Math.round(x0 + (x1 - x0) * i / n), Math.round(y0 + (y1 - y0) * i / n), r);
 }
+
+// ---------- lower levels ----------
+// A lower level is a corridor: free space above a floor line, with a floor slab laid under it.
+// The floor rises at most 1px per column, which the walk code's 6px step-up takes in its stride,
+// so every cave can be walked into and out of. That is what makes one escapable, not just present.
+const CAVE_H = 96;                      // headroom above a cave floor (the elf body is 26 tall)
+const CAVE_ROOF = 26;                   // rock left above a cave ceiling: one mortar hit breaches it
+const CAVE_DROP = CAVE_H + CAVE_ROOF;   // surface -> cave floor
+const CAVE_STEP = 60;                   // cave floors track the surface in segments this wide
+const RAMP_RUN = Math.round(CAVE_DROP / 0.5);   // mouths get a 1:2 ramp: walkable up and down
+function corridor(grid, x0, fy0, x1, fy1, ih, fl, rf) {
+  const n = Math.max(1, Math.ceil(Math.abs(x1 - x0)));
+  for (let i = 0; i <= n; i++) {
+    const x = Math.round(x0 + (x1 - x0) * i / n), fy = Math.round(fy0 + (fy1 - fy0) * i / n);
+    if (x < 1 || x >= W - 1) continue;
+    for (let y = Math.max(1, fy - ih); y < fy; y++) grid[y * W + x] = 0;
+    for (let y = Math.max(0, fy); y < Math.min(H, fy + (fl | 0)); y++) grid[y * W + x] = 1;
+    if (rf) for (let y = Math.max(1, fy - ih - rf); y < fy - ih; y++) grid[y * W + x] = 1;
+  }
+}
+function seg(grid, pts, ih, fl, rf) { for (let i = 1; i < pts.length; i++) corridor(grid, pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1], ih, fl, rf); }
+// an open-cut ramp down from the surface at xm to the cave floor at xin
+function rampDown(grid, xm, xin, topFn) { corridor(grid, xm, Math.round(topFn(xm)) + 2, xin, Math.round(topFn(xin)) + CAVE_DROP, CAVE_H, 10, 0); }
+// a cave floor that follows the surface at a constant depth: the roof stays thin the whole way
+function caveRun(grid, xa, xb, topFn) {
+  const n = Math.max(1, Math.ceil(Math.abs(xb - xa) / CAVE_STEP));
+  for (let i = 0; i < n; i++) {
+    const x0 = Math.round(xa + (xb - xa) * i / n), x1 = Math.round(xa + (xb - xa) * (i + 1) / n);
+    corridor(grid, x0, Math.round(topFn(x0)) + CAVE_DROP, x1, Math.round(topFn(x1)) + CAVE_DROP, CAVE_H, 10, 0);
+  }
+}
+const caveFloorOf = topFn => (x => Math.round(topFn(x)) + CAVE_DROP);
+
 function genTerrain(seed, nIsl, style) {
   const rng = mulberry32(seed);
   const grid = new Uint8Array(W * H);
-  const islands = [], bridges = [], spawn = [];
+  const islands = [], bridges = [], caves = [], crates = [];
   const F = WATER - 40;
   if (style === 'frozen_lake') {
-    // one wide main island with a raised ridge, two small satellites, floating shelves between
-    const mx0 = 330, mx1 = 1270, top = mkTop(rng, 520, 26);
-    massif(grid, mx0, mx1, top, 260, F);
-    const rc = 800 + (rng() - 0.5) * 160;                       // central ridge
-    fillBlob(grid, rc, top(rc) + 24, 150, 120, true);
-    for (let k = 0; k < 2; k++) tunnel(grid, mx0 + 80 + k * 520, top(mx0 + 80) + 120, mx0 + 330 + k * 520, top(mx0 + 330) + 150, 22);
-    const sat = [[70, 270], [1330, 1540]];
-    sat.forEach(([a, b]) => { const t = mkTop(rng, 560 + rng() * 40, 14); massif(grid, a, b, t, 190, F); islands.push({ x0: a, x1: b, top: t }); });
+    // one wide main island with a raised ridge, two satellite islets, ice shelves overhead, and a
+    // continuous ice tunnel under the island joining the west flank to the east flank
+    const mx0 = 500, mx1 = 1900, top = mkTop(rng, 690, 28);
+    massif(grid, mx0, mx1, top, 300, F);
+    const rc = 1200 + (rng() - 0.5) * 220;
+    fillBlob(grid, rc, top(rc) + 26, 190, 150, true);
+    for (const [a, b, bt] of [[80, 380, 748], [2030, 2340, 742]]) {
+      const t = mkTop(rng, bt + rng() * 26, 16); massif(grid, a, b, t, 250, F); islands.push({ x0: a, x1: b, top: t });
+    }
     islands.unshift({ x0: mx0, x1: mx1, top });
-    for (const [cx, cy, rx] of [[300, 360, 70], [1300, 340, 70], [800, 250, 95]]) fillBlob(grid, cx + (rng() - .5) * 40, cy + (rng() - .5) * 30, rx, 18, true);
-    spawn.push(...[150, 230, 1400, 1480, 420, 560, 700, 900, 1040, 1180, 800, 360].slice(0, 12));
+    for (const [cx, cy, rx] of [[700, 468, 110], [1200, 372, 150], [1690, 468, 110]])
+      fillBlob(grid, cx + (rng() - .5) * 50, cy + (rng() - .5) * 40, rx, 20, true);
+    const wm = 700, em = 1700, wx = wm + RAMP_RUN, ex = em - RAMP_RUN;
+    rampDown(grid, wm, wx, top); rampDown(grid, em, ex, top); caveRun(grid, wx, ex, top);
+    const fl = caveFloorOf(top);
+    caves.push({ x0: wm, x1: em, floor: fl, mouths: [wm, em], samples: [wx + 60, Math.round((wx + ex) / 2), ex - 60] });
+    crates.push({ x: Math.round((wx + ex) / 2) - 150, y: fl((wx + ex) / 2 - 150), kind: 'hp' });
+    crates.push({ x: Math.round((wx + ex) / 2) + 170, y: fl((wx + ex) / 2 + 170), kind: 'ammo' });
   } else if (style === 'workshop_caves') {
-    // two thick blocks full of tunnels + chambers; a central pillar; crossing plank bridge
-    const A = [80, 640], B = [960, 1520];
-    [A, B].forEach(([a, b]) => { const t = mkTop(rng, 420 + rng() * 30, 16); massif(grid, a, b, t, 340, F); islands.push({ x0: a, x1: b, top: t });
-      const m = (a + b) / 2;
-      tunnel(grid, a + 10, t(a + 10) + 150, m, t(m) + 150, 26);
-      tunnel(grid, m, t(m) + 150, b - 10, t(b - 10) + 170, 26);
-      carve(grid, m, t(m) + 150, 54);
-      tunnel(grid, m - 60, t(m - 60) + 20, m - 60, t(m) + 150, 22);   // shaft to the surface
-      carve(grid, a + 120, t(a + 120) + 250, 40); carve(grid, b - 120, t(b - 120) + 250, 40);
-      tunnel(grid, a + 120, t(a + 120) + 250, m, t(m) + 150, 20);
-    });
-    const pc = 800, pt = 470 + rng() * 40; fillRect(grid, pc - 28, pt, pc + 28, F - 90); fillBlob(grid, pc, pt, 70, 24, true);
-    islands.push({ x0: pc - 70, x1: pc + 70, top: () => pt - 20 });
-    const br = { x1: 600, y1: Math.round(islands[0].top(600)) + 4, x2: pc - 55, y2: pt + 6, sag: 18, th: 10 }; bridges.push(br);
-    const br2 = { x1: pc + 55, y1: pt + 6, x2: 1000, y2: Math.round(islands[1].top(1000)) + 4, sag: 18, th: 10 }; bridges.push(br2);
+    // two thick industrial blocks joined by catwalk bridges to a central pillar, and a service
+    // duct slung under them: mouth in block A -> under the gap and the pillar -> mouth in block B
+    const A = [130, 930], B = [1470, 2270];
+    const topA = mkTop(rng, 600, 18), topB = mkTop(rng, 600, 18);
+    massif(grid, A[0], A[1], topA, 380, F); islands.push({ x0: A[0], x1: A[1], top: topA });
+    massif(grid, B[0], B[1], topB, 380, F); islands.push({ x0: B[0], x1: B[1], top: topB });
+    const pc = 1200, pt = Math.round(566 + rng() * 24);
+    fillRect(grid, pc - 30, pt, pc + 30, 641); fillBlob(grid, pc, pt, 78, 22, true);
+    islands.push({ x0: pc - 78, x1: pc + 78, top: () => pt - 20 });
+    bridges.push({ x1: 900, y1: Math.round(topA(900)) + 4, x2: pc - 60, y2: pt + 6, sag: 20, th: 10 });
+    bridges.push({ x1: pc + 60, y1: pt + 6, x2: 1520, y2: Math.round(topB(1520)) + 4, sag: 20, th: 10 });
     for (const b of bridges) for (let x = b.x1; x <= b.x2; x++) { const yc = Math.round(bridgeY(b, x)); for (let y = yc - 5; y < yc + 5; y++) grid[y * W + x] = 1; }
-    for (const [cx, cy, rx] of [[260, 250, 60], [1340, 250, 60]]) fillBlob(grid, cx, cy, rx, 16, true);
-    spawn.push(...[160, 300, 520, 1100, 1300, 1450, 800, 240, 420, 1200, 1380, 700]);
+    for (const [cx, cy, rx] of [[300, 300, 76], [2100, 300, 76]]) fillBlob(grid, cx, cy, rx, 18, true);
+    const wm = 400, em = 2000, wx = wm + RAMP_RUN, ex = em - RAMP_RUN;
+    rampDown(grid, wm, wx, topA);
+    caveRun(grid, wx, 900, topA);
+    const dA = Math.round(topA(900)) + CAVE_DROP, dB = Math.round(topB(1500)) + CAVE_DROP;
+    seg(grid, [[900, dA], [1020, dA + 26], [1400, dB + 26], [1500, dB]], CAVE_H, 10, 10);
+    caveRun(grid, 1500, ex, topB);
+    rampDown(grid, em, ex, topB);
+    caves.push({ x0: wm, x1: em, floor: caveFloorOf(topA), mouths: [wm, em], samples: [wx + 60, 1100, 1900] });
+    crates.push({ x: 760, y: caveFloorOf(topA)(760), kind: 'hp' });
+    crates.push({ x: 1700, y: caveFloorOf(topB)(1700), kind: 'ammo' });
   } else {
-    // candy forest: 4 stepped islands at different heights joined by candy-cane bridges, with a high shelf
-    const xs = [[60, 340, 560], [440, 700, 470], [860, 1130, 520], [1230, 1540, 430]];
-    xs.forEach(([a, b, base]) => { const t = mkTop(rng, base + (rng() - .5) * 30, 14); massif(grid, a, b, t, 200 + rng() * 80, F); islands.push({ x0: a, x1: b, top: t }); });
-    fillBlob(grid, 780, 300, 110, 16, true); fillBlob(grid, 350, 250, 70, 14, true); fillBlob(grid, 1260, 260, 70, 14, true);
-    // candy pillars rising from the islands, stepping ledges between them
-    for (const [px, ph] of [[200, 150], [610, 120], [1000, 170], [1400, 140]]) { const isl = islands.find(q => px >= q.x0 && px <= q.x1); if (!isl) continue; const ty = Math.round(isl.top(px)); fillRect(grid, px - 18, ty - ph, px + 18, ty + 20); fillBlob(grid, px, ty - ph, 44, 14, true); }
-    for (const [lx, ly] of [[400, 420], [820, 400], [1200, 400]]) fillBlob(grid, lx + (rng() - .5) * 30, ly + (rng() - .5) * 30, 52, 11, true);
+    // candy forest: four stepped islands, candy-cane bridges between them, and a sugar burrow
+    // under the two middle islands with a duct under the gap between them
+    const xs = [[90, 470, 700], [610, 1000, 626], [1180, 1560, 660], [1700, 2300, 566]];
+    const tops = [];
+    xs.forEach(([a, b, base]) => { const t = mkTop(rng, base + (rng() - .5) * 24, 14); massif(grid, a, b, t, 240 + rng() * 60, F); islands.push({ x0: a, x1: b, top: t }); tops.push(t); });
+    fillBlob(grid, 1100, 372, 150, 18, true); fillBlob(grid, 470, 300, 92, 16, true); fillBlob(grid, 1900, 320, 92, 16, true);
+    for (const [px, ph] of [[280, 170], [820, 150], [1370, 190], [2040, 160]]) { const isl = islands.find(q => px >= q.x0 && px <= q.x1); if (!isl) continue; const ty = Math.round(isl.top(px)); fillRect(grid, px - 20, ty - ph, px + 20, ty + 20); fillBlob(grid, px, ty - ph, 48, 14, true); }
+    for (const [lx, ly] of [[560, 466], [1090, 444], [1620, 444]]) fillBlob(grid, lx + (rng() - .5) * 30, ly + (rng() - .5) * 30, 56, 11, true);
     for (let i = 0; i < 3; i++) {
       const a = islands[i], b = islands[i + 1];
-      const br = { x1: a.x1 - 10, y1: Math.round(a.top(a.x1 - 10)) + 4, x2: b.x0 + 10, y2: Math.round(b.top(b.x0 + 10)) + 4, sag: 16 + rng() * 14, th: 10 };
+      const br = { x1: a.x1 - 30, y1: Math.round(a.top(a.x1 - 30)) + 4, x2: b.x0 + 30, y2: Math.round(b.top(b.x0 + 30)) + 4, sag: 18 + rng() * 14, th: 10 };
       if (br.x2 - br.x1 > 20) { bridges.push(br); for (let x = br.x1; x <= br.x2; x++) { const yc = Math.round(bridgeY(br, x)); for (let y = yc - 5; y < yc + 5; y++) grid[y * W + x] = 1; } }
     }
-    spawn.push(...[120, 260, 520, 580, 700, 920, 1060, 1280, 1400, 1480, 800, 350]);
+    const t2 = tops[1], t3 = tops[2];
+    const wm = 680, em = 1500, wx = wm + RAMP_RUN, ex = em - RAMP_RUN;
+    rampDown(grid, wm, wx, t2);
+    caveRun(grid, wx, 1000, t2);
+    const d2 = Math.round(t2(1000)) + CAVE_DROP, d3 = Math.round(t3(1200)) + CAVE_DROP;
+    seg(grid, [[1000, d2], [1080, Math.round(d2 + (d3 - d2) * 0.6)], [1200, d3]], CAVE_H, 10, 10);
+    caveRun(grid, 1200, ex, t3);
+    rampDown(grid, em, ex, t3);
+    const f2 = caveFloorOf(t2), f3 = caveFloorOf(t3);
+    caves.push({ x0: wm, x1: em, floor: (x => (x < 1140 ? f2(x) : f3(x))), mouths: [wm, em], samples: [wx + 50, 1000, 1300, ex - 50] });
+    crates.push({ x: 960, y: f2(960), kind: 'hp' });
+    crates.push({ x: 1360, y: f3(1360), kind: 'ammo' });
   }
-  return { grid, islands, bridges, spawn };
+  return { grid, islands, bridges, caves, crates, spawn: [] };
 }
 function spansOf(grid) {
   const cols = [];
@@ -172,6 +229,207 @@ function spansOf(grid) {
     cols.push(col);
   }
   return cols;
+}
+
+// ---------- reachability: can an elf on this spot get back up to the open surface? ----------
+// Modelled on the real movement code: the walker steps up 6px and snaps down 8px per frame, a hop
+// lifts -420 (backflip -512) and air-steers to about 90px/s sideways, the body is 26px tall, and a
+// fall keeps the walking speed it left the ledge with. Tinsel is strictly more mobile than every
+// other doctrine, so a candidate that passes for the worst case (-420 jump, speed 100) passes for
+// all four. Every edge is finally replayed through the real stepElf before a spawn uses it.
+const MV = { STEP: 8, UP: 6, DOWN: 9, BACKV: -512, HOPV: -420, SIDE: 90, HOP_UP: 128, HOP_DN: 200, FALL_DX: 40, BODY: 26 };
+const snapX = x => 4 + Math.round((x - 4) / MV.STEP) * MV.STEP;
+const nodeKey = (x, y) => y * W + x;
+
+// every standing position on the map, at MV.STEP horizontal resolution. canStand() wants the
+// ground level at x-6, x and x+6, so on a slope the standable y sits a pixel or two above the
+// first solid cell - search up a little, exactly like the original spawn scan did.
+function standNodes(r) {
+  const nodes = [], at = new Map();
+  for (let x = 4; x < W - 2; x += MV.STEP) {
+    let prev = false;
+    for (let y = 1; y < r.water - 2; y++) {
+      const s = r.grid[y * W + x] === 1;
+      if (s && !prev) {
+        for (let k = 0; k <= 5; k++) {
+          const yy = y - k;
+          if (yy < 2) break;
+          if (!canStand(r, x, yy) || canStand(r, x, yy + 1)) continue;
+          const n = { x, y: yy, i: nodes.length, surf: 0 };
+          nodes.push(n); at.set(nodeKey(x, yy), n);
+          break;
+        }
+      }
+      prev = s;
+    }
+  }
+  return { nodes, at };
+}
+// open sky above: this is the surface network (a spawn on it can never be trapped).
+// 130px of clearance is more than a cave floor sits below its roof (96px), so cave floors are
+// never mistaken for the surface.
+function onSurface(r, n) {
+  if (n.y > r.water - 80) return false;
+  for (let d = 2; d <= 130; d += 3) if (solid(r, n.x, n.y - d)) return false;
+  return true;
+}
+// does the 26px body fit standing at (x, y)?
+function bodyFits(r, x, y) {
+  for (let d = 2; d <= MV.BODY; d += 4) for (const o of [-5, 0, 5]) if (solid(r, x + o, y - d)) return false;
+  return true;
+}
+// a hop of dy over dx: real ballistic time from the real impulse, then the whole arc must be clear
+function hopOk(r, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  if (Math.abs(dx) > 96 || dy > MV.HOP_DN || -dy > MV.HOP_UP) return false;
+  const disc = MV.BACKV * MV.BACKV + 2 * GRAV * dy;
+  if (disc < 0) return false;
+  const t = (-MV.BACKV + Math.sqrt(disc)) / GRAV;
+  if (Math.abs(dx) > MV.SIDE * t + 6) return false;
+  for (let i = 1; i < 8; i++) {
+    const u = i / 8, tt = t * u;
+    if (!bodyFits(r, a.x + dx * u, a.y + MV.BACKV * tt + 0.5 * GRAV * tt * tt)) return false;
+  }
+  return true;
+}
+// a drop off a ledge: falls only ever lose height, so they never help an escape upward
+function fallOk(r, a, b) {
+  if (b.y <= a.y + MV.DOWN) return false;
+  const dx = b.x - a.x;
+  if (Math.abs(dx) > MV.FALL_DX) return false;
+  if (Math.abs(dx) > MV.SIDE * Math.sqrt(2 * (b.y - a.y) / GRAV) + 8) return false;
+  for (let i = 1; i <= 6; i++) { const u = i / 7; if (!bodyFits(r, a.x + dx * u, a.y + (b.y - a.y) * u)) return false; }
+  return true;
+}
+function escapeSet(r) {
+  const N = standNodes(r);
+  const cols = new Map();
+  for (const n of N.nodes) { const c = (n.x - 4) / MV.STEP; let l = cols.get(c); if (!l) cols.set(c, l = []); l.push(n); }
+  const near = (x, y, lo, hi) => {
+    const l = cols.get((x - 4) / MV.STEP), out = [];
+    if (l) for (const n of l) if (n.y >= y + lo && n.y <= y + hi) out.push(n);
+    return out;
+  };
+  const arcs = N.nodes.map(() => []);
+  for (const n of N.nodes) n.surf = onSurface(r, n) ? 1 : 0;
+  N.nodes.forEach(a => {
+    const A = arcs[a.i];
+    for (const k of [-1, 1]) for (const b of near(a.x + k * MV.STEP, a.y, -MV.UP, MV.DOWN)) A.push({ to: b.i, k: 'walk' });
+    for (let dx = MV.STEP; dx <= 96; dx += MV.STEP) for (const k of [-1, 1]) {
+      let used = 0;
+      for (const b of near(a.x + k * dx, a.y, -MV.HOP_UP, 120)) {
+        if (used >= 3 || (b.y > a.y && used)) break;         // downward hops: only the nearest landing
+        used++;
+        if (hopOk(r, a, b)) A.push({ to: b.i, k: 'hop' });
+      }
+    }
+    for (const dx of [0, 8, 16, 24, 32, 40]) for (const k of dx ? [-1, 1] : [1]) {
+      let best = null;
+      for (const b of near(a.x + k * dx, a.y, MV.DOWN + 1, 420)) if (!best || b.y < best.y) best = b;
+      if (best && fallOk(r, a, best)) A.push({ to: best.i, k: 'fall' });
+    }
+  });
+  // reverse search from the surface. Costs are weighted so a route that WALKS out is preferred
+  // over one that needs a hop, and a fall last of all: the cheapest route is also the one a
+  // scripted elf can most reliably reproduce, which is what the replay below checks.
+  const COST = { walk: 1, hop: 4, fall: 7 };
+  const rev = N.nodes.map(() => []);
+  arcs.forEach((l, i) => { for (const a of l) rev[a.to].push({ from: i, k: a.k }); });
+  const dist = new Int32Array(N.nodes.length).fill(-1), next = new Int32Array(N.nodes.length).fill(-1);
+  const open = [];
+  N.nodes.forEach((n, i) => { if (n.surf) { dist[i] = 0; open.push(i); } });
+  while (open.length) {                       // tiny graph: a linear scan beats a heap here
+    let bi = 0;
+    for (let i = 1; i < open.length; i++) if (dist[open[i]] < dist[open[bi]]) bi = i;
+    const v = open[bi]; open.splice(bi, 1);
+    for (const e of rev[v]) {
+      const c = dist[v] + (COST[e.k] || 2);
+      if (dist[e.from] < 0 || c < dist[e.from]) { dist[e.from] = c; next[e.from] = v; open.push(e.from); }
+    }
+  }
+  return { N, arcs, dist, next, ok: new Map() };
+}
+function escapePath(ESC, i) {
+  const p = [i]; let k = ESC.next[i], guard = 0;
+  while (k >= 0 && guard++ < 600) { p.push(k); k = ESC.next[k]; }
+  return p;
+}
+// scratch room for replaying a path through the real stepElf (no side effects on the live game)
+function simRoom(r) {
+  const off = { alive: false, hp: 0, id: -1, sq: 0, idx: 0, x: 0, y: 0, say: '', sayUntil: 0 };
+  const mk = () => ({ id: 0, sq: 0, idx: 2, alive: true, hp: 999, maxhp: 999, x: 0, y: 0, vx: 0, vy: 0, face: 1, aim: 0,
+    weapon: 'rifle', peakY: 0, air: true, jumps: 0, coyote: 0, ctl: false, wasG: false, say: '', sayUntil: 0, mantle: null, grap: null, dash: null });
+  const e = mk();
+  return { grid: r.grid, water: r.water, squads: [{ doctrine: 'command', elves: [off, e, e], ammo: {}, afk: 0, pid: 'sim', ptr: 0 }],
+    events: [], proj: [], timers: [], crates: [], time: 0, turn: null, _e: e };
+}
+function replayEdge(S, e, A, B, kind) {
+  e.x = A.x; e.y = A.y; e.vx = 0; e.vy = 0; e.air = false; e.wasG = true; e.ctl = false;
+  e.peakY = A.y; e.jumps = 0; e.coyote = 0.12; e.hp = 999; e.alive = true; e.mantle = null; e.grap = null; e.dash = null;
+  const dir = B.x > A.x ? 1 : (B.x < A.x ? -1 : 0);
+  if (kind === 'hop') { e.vy = MV.BACKV; e.vx = dir * (MV.SIDE - 4); e.air = true; e.ctl = true; e.y -= 1; }
+  else if (kind === 'fall') { e.vx = dir * (MV.SIDE - 4); e.air = true; }
+  const walk = kind === 'fall' ? 0 : dir;
+  for (let f = 0; f < 240; f++) {
+    stepElf(S, e, walk);
+    if (!e.alive) return false;
+    const grounded = e.vy >= 0 && !canStand(S, e.x, e.y + 1);
+    if (grounded && f > 1 && Math.abs(e.x - B.x) <= 10 && Math.abs(e.y - B.y) <= 10) return true;
+    if (kind === 'walk') { if (dir && (e.x - B.x) * dir > 14) return false; if (e.air && e.y - A.y > 40) return false; }
+    if (kind !== 'walk' && grounded && f > 2) return Math.abs(e.x - B.x) <= 10 && Math.abs(e.y - B.y) <= 10;
+    if (S.events.length > 20) S.events.length = 0;
+  }
+  return false;
+}
+// the guarantee: walk the graph path with the real physics and see the elf arrive
+function escapeOk(r, ESC, i) {
+  if (ESC.ok.has(i)) return ESC.ok.get(i);
+  const path = escapePath(ESC, i), S = simRoom(r), e = S._e;
+  let good = ESC.dist[i] >= 0;
+  for (let k = 1; k < path.length && good; k++) {
+    const arc = ESC.arcs[path[k - 1]].find(a => a.to === path[k]);
+    good = !!arc && replayEdge(S, e, ESC.N.nodes[path[k - 1]], ESC.N.nodes[path[k]], arc.k);
+  }
+  if (good && ESC.dist[path[path.length - 1]] !== 0) good = false;
+  ESC.ok.set(i, good);
+  return good;
+}
+// how many separate mouths does a cave have? (contiguous columns where its air reaches the sky)
+function caveExits(r, cave) {
+  const midX = Math.round((cave.x0 + cave.x1) / 2), fy = cave.floor(midX);
+  const topY = Math.max(2, fy - CAVE_H - 70);
+  const seen = new Uint8Array(W * H), stack = [(fy - 4) * W + midX], cells = [];
+  while (stack.length) {
+    const k = stack.pop();
+    if (seen[k]) continue;
+    const x = k % W, y = (k - x) / W;
+    if (y < topY || y > fy + 2 || x < 1 || x >= W - 1 || r.grid[k] === 1) continue;
+    seen[k] = 1; cells.push(k);
+    stack.push(k + 1, k - 1, k + W, k - W);
+  }
+  const vent = new Set();
+  for (const k of cells) {
+    const x = k % W, y = (k - x) / W;
+    if (seen[k - W]) continue;                        // not the roof of the flooded region
+    let open = true;
+    for (let yy = y - 1; yy > 0; yy -= 2) if (r.grid[yy * W + x] === 1) { open = false; break; }
+    if (open) vent.add(x);
+  }
+  const xs = Array.from(vent).sort((a, b) => a - b);
+  let runs = 0, prev = -99;
+  for (const x of xs) { if (x - prev > 2) runs++; prev = x; }
+  return runs;
+}
+function cavesOk(r, T, ESC) {
+  for (const c of T.caves) {
+    if (caveExits(r, c) < 2) return false;            // a dead-end cave is not worth spawning in
+    for (const sx of c.samples) {
+      let n = null;
+      for (let d = 0; d <= 3 && !n; d++) for (const yy of [c.floor(sx) - d, c.floor(sx) + d]) n = n || ESC.N.at.get(nodeKey(snapX(sx), yy));
+      if (!n || ESC.dist[n.i] < 0) return false;      // cave floor not walkable back to the surface
+    }
+  }
+  return true;
 }
 
 // ---------- rooms ----------
@@ -222,12 +480,22 @@ function startGame(r) {
   const n = r.players.length;
   r.sd = false;                                 // rematch: sudden death starts over with the new clock
   for (const p of r.players) p.tauntAt = 0;     // rematch: r.time restarts at 0, old cooldowns would block taunts
-  r.seed = Math.floor(Math.random() * 1e9);
   const forced = process.env.JS_MAP;
   r.mapName = (forced && MAPS.includes(forced)) ? forced : (r.mapPick && MAPS.includes(r.mapPick) ? r.mapPick : MAPS[Math.floor(Math.random() * MAPS.length)]);
-  const T = genTerrain(r.seed, 0, r.mapName);
-  r.grid = T.grid; r.bridges = T.bridges; r.islands = T.islands; r.spawnX = T.spawn;
   r.water = WATER;
+  // generate, then reject any map whose lower levels do not open back onto the surface: a cave
+  // with fewer than two walkable mouths is a trap, not a flanking route, so roll again.
+  let T = null, ESC = null;
+  for (let att = 0; att < 4 && !T; att++) {
+    r.seed = Math.floor(Math.random() * 1e9);
+    const g = genTerrain(r.seed, 0, r.mapName);
+    r.grid = g.grid;
+    const esc = escapeSet(r);
+    if (cavesOk(r, g, esc)) { T = g; ESC = esc; }
+  }
+  if (!T) { r.seed = Math.floor(Math.random() * 1e9); T = genTerrain(r.seed, 0, r.mapName); r.grid = T.grid; ESC = escapeSet(r); }
+  r.esc = ESC; r.caves = T.caves;
+  r.bridges = T.bridges; r.islands = T.islands; r.spawnX = T.spawn;
   r.spans = spansOf(r.grid); r.spansDirty = false;
   r.squads = r.players.map((p, i) => {
     const d = DOCT[p.doctrine] || DOCT.tinsel;
@@ -242,70 +510,99 @@ function startGame(r) {
       })),
     };
   });
-  // spawns: one cluster of 3 per squad, on open-sky ground (never in caves), squads kept far apart
+  // spawns: every walkable platform top is a candidate - surface or lower level - but a candidate
+  // is only used once the reachability check says a real elf can walk/hop from it back up to the
+  // open surface. Caves are spawnable again; no squad can start locked in.
   const cand = [];
-  const span = (x, y) => {          // walkable extent of the platform under (x, y)
-    const ext = [x, x];
-    [-1, 1].forEach((dir, k) => {
+  const platW = (x, y) => {          // walkable extent of the platform under (x, y), capped at ~96px
+    let lo = x, hi = x;
+    for (const dir of [-1, 1]) {
       let cx = x, cy = y;
-      for (let n = 0; n < 90; n++) {
+      for (let k = 0; k < 12; k++) {
         const nx = cx + dir * 4; let ok = false;
         for (const d of [0, -1, 1, -2, 2, -3, 3, -4, 4, -6, 6, -8, 8]) if (canStand(r, nx, cy + d) && !canStand(r, nx, cy + d + 1)) { cx = nx; cy += d; ok = true; break; }
         if (!ok) break;
       }
-      ext[k] = cx;
-    });
-    return ext;
+      if (dir < 0) lo = cx; else hi = cx;
+    }
+    return hi - lo;
   };
-  const why = { nosurf: 0, water: 0, deep: 0, stand: 0, ok: 0 };
-  for (let x = 40; x <= W - 40; x += 20) {
-    let y = 0; while (y < H && !solid(r, x, y)) y++;
-    if (y >= H) { why.nosurf++; continue; }
-    if (y >= r.water - 90) { why.water++; continue; }
-    let deep = true; for (let k = 6; k <= 36; k += 10) if (!solid(r, x, y + k)) { deep = false; break; }
-    let thin = true; for (let k = 6; k <= 16; k += 10) if (!solid(r, x, y + k)) { thin = false; break; }
-    if (!thin) { why.deep++; continue; }
-    let fy = y; for (let k = 0; k < 14 && !canStand(r, x, fy); k++) fy--;
-    if (!canStand(r, x, fy)) { why.stand++; continue; }
-    y = fy; why.ok++;
-    const ext = span(x, y);
-    cand.push({ x, y, lo: ext[0], hi: ext[1], w: ext[1] - ext[0], thick: deep });
+  const why = { water: 0, thin: 0, narrow: 0, trapped: 0, ok: 0 };
+  for (const node of ESC.N.nodes) {
+    if (ESC.dist[node.i] < 0) { why.trapped++; continue; }        // no walk/hop route back to the surface
+    if (node.y > r.water - 70) { why.water++; continue; }
+    let thin = true; for (let k = 6; k <= 10; k += 4) if (!solid(r, node.x, node.y + k)) { thin = false; break; }
+    if (!thin) { why.thin++; continue; }
+    let thick = true; for (let k = 6; k <= 36; k += 10) if (!solid(r, node.x, node.y + k)) { thick = false; break; }
+    const w = platW(node.x, node.y);
+    if (w < 90) { why.narrow++; continue; }
+    why.ok++;
+    cand.push({ x: node.x, y: node.y, w, thick, lower: !node.surf, node });
   }
   // each squad gets its own slice of the map width; its three elves are spread across that slice
   if (process.env.JS_DEBUG) console.log('cand reasons', JSON.stringify(why));
-  const ALL = cand.filter(c => c.w >= 90), THICK = ALL.filter(c => c.thick);
+  const ALL = cand, THICK = cand.filter(c => c.thick);
   let SOLO = THICK;
-  const pickTriple = (pool, placed, minEnemy, minGap, maxSpan) => {
+  const pickTriple = (pool, placed, minEnemy, minGap, maxSpan, mix) => {
     if (pool.length < 3) return null;
     let best = null;
-    for (let att = 0; att < 400; att++) {
+    for (let att = 0; att < 100; att++) {
       const t = [0, 0, 0].map(() => pool[Math.floor(Math.random() * pool.length)]);
       if (new Set(t).size < 3) continue;
+      // mix: exactly one elf of the three starts on a lower level (a split squad)
+      if (mix && t.filter(q => q.lower).length !== 1) continue;
       const xs = t.map(q => q.x).sort((p, q) => p - q), gap = Math.min(xs[1] - xs[0], xs[2] - xs[1]);
       if (gap < minGap || (maxSpan && xs[2] - xs[0] > maxSpan)) continue;
       let md = 1e9; for (const q of t) for (const o of placed) md = Math.min(md, Math.hypot(q.x - o.x, q.y - o.y));
       if (md < minEnemy) continue;
-      const score = (xs[2] - xs[0]) + gap * 0.5 + Math.random() * 60;
+      // a squad that starts mostly on the surface opens more readably; a cave spawn is a bonus
+      const score = (xs[2] - xs[0]) + gap * 0.5 + (t.filter(q => !q.lower).length >= 2 ? 90 : 0) + Math.random() * 60;
       if (!best || score > best.score) best = { t, score };
     }
     return best && best.t;
   };
-  const placeAll = (minEnemy, minGap, widen) => {
-    const groups = [], placed = [];
-    for (let i = 0; i < n; i++) {
-      const lo = 40 + (W - 80) * i / n, hi = 40 + (W - 80) * (i + 1) / n;
-      const g = pickTriple(SOLO.filter(c => c.x >= lo - widen && c.x <= hi + widen && !placed.includes(c)), placed, minEnemy, minGap);
-      if (!g) return null;
-      g.sort((p, q) => p.x - q.x); groups.push(g); placed.push(...g);
+  // about one squad in four gets an elf on a lower level; the rest open spread out on the surface
+  const pickAny = (pool, placed, minEnemy, minGap, maxSpan) => {
+    if (pool.length && Math.random() < 0.28 && pool.some(c => c.lower)) {
+      const g = pickTriple(pool, placed, minEnemy, minGap, maxSpan, 1);
+      if (g) return g;
     }
+    return pickTriple(pool, placed, minEnemy, minGap, maxSpan, 0);
+  };
+  const placeAll = (minEnemy, minGap, widen, ord) => {
+    const groups = [], placed = [];
+    for (let k = 0; k < n; k++) {
+      const i = ord ? ord[k] : k;
+      const lo = 40 + (W - 80) * i / n, hi = 40 + (W - 80) * (i + 1) / n;
+      const g = pickAny(SOLO.filter(c => c.x >= lo - widen && c.x <= hi + widen && !placed.includes(c)), placed, minEnemy, minGap);
+      if (!g) return null;
+      g.sort((p, q) => p.x - q.x); groups[i] = g; placed.push(...g);
+    }
+    for (let i = 0; i < n; i++) if (!groups[i]) return null;
     return groups;
+  };
+  // two players: placing the second half first often leaves the first half more room, because the
+  // first squad placed always grabs the widest ground in its slice. Try both orders, keep the
+  // layout whose squads are spread the most.
+  const placeAllBest = (minEnemy, minGap, widen) => {
+    const ords = n === 2 ? [[0, 1], [1, 0]] : [null];
+    let best = null, bestScore = -1;
+    for (const ord of ords) {
+      const g = placeAll(minEnemy, minGap, widen, ord);
+      if (!g) continue;
+      const spread = Math.min(...g.map(q => q[q.length - 1].x - q[0].x));
+      const ctr = n === 2 ? Math.abs((g[0][0].x + g[0][2].x) / 2 - (g[1][0].x + g[1][2].x) / 2) : 1e4;
+      const sc = Math.min(spread, 460) + 0.5 * Math.min(ctr, 900);
+      if (sc > bestScore) { bestScore = sc; best = g; }
+    }
+    return best;
   };
   const placeGlobal = (minEnemy, minGap) => {   // 3-4 players: search whole-map layouts, keep the widest one
     let best = null;
-    for (let rs = 0; rs < 80; rs++) {
+    for (let rs = 0; rs < 20; rs++) {
       const placed = [], groups = []; let ok = true;
       for (let i = 0; i < n && ok; i++) {
-        const g = pickTriple(SOLO.filter(c => !placed.includes(c)), placed, minEnemy, minGap, 360);
+        const g = pickAny(SOLO.filter(c => !placed.includes(c)), placed, minEnemy, minGap, 540);
         if (!g) { ok = false; break; }
         g.sort((p, q) => p.x - q.x); groups.push(g); placed.push(...g);
       }
@@ -315,17 +612,35 @@ function startGame(r) {
     }
     return best && best.groups.sort((p, q) => p[0].x - q[0].x);
   };
+  const placeSpawns = () => {
+    let found = null;
+    for (const pool of [THICK, ALL]) {   // solid ground first; thin floating ledges only if there is no other way
+      SOLO = pool;
+      if (n >= 3) for (const [me, mg] of [[420, 140], [340, 115], [280, 95], [230, 78], [195, 62], [172, 50]]) { found = placeGlobal(me, mg); if (found) break; }
+      if (!found) for (const [me, mg] of [[460, 200], [400, 180], [350, 160], [300, 140], [255, 120], [210, 100], [175, 85]]) { for (const wd of [0, 150, 330, 600]) { found = placeAllBest(me, mg, wd); if (found) break; } if (found) break; }
+      if (found) break;
+    }
+    if (!found && process.env.JS_DEBUG) console.log('SPAWN FALLBACK', r.mapName, n, 'cand', cand.length, 'solo', SOLO.length);
+    if (!found) {   // last resort: relax the spacing rules step by step, squads keep their own side
+      SOLO = ALL;
+      for (const [me, mg] of [[80, 40], [40, 20], [1, 0]]) { const g = placeAll(me, mg, 1000); if (consider(g)) { found = g; break; } }
+    }
+    if (!found && gateBest) found = gateBest;
+    if (!found) {   // spread the open ground we do have evenly left-to-right, three per squad
+      const pool = (SOLO.length >= 3 * n ? SOLO : cand).slice().sort((p, q) => p.x - q.x), pick = [];
+      if (pool.length >= 3 * n) { for (let i = 0; i < 3 * n; i++) pick.push(pool[Math.min(pool.length - 1, Math.round((i + 0.5) * pool.length / (3 * n) - 0.5))]); found = []; for (let i = 0; i < n; i++) found.push(pick.slice(i * 3, i * 3 + 3)); }
+    }
+    return found;
+  };
   let found = null;
-  for (const pool of [THICK, ALL]) {   // solid ground first; thin floating ledges only if there is no other way
-    SOLO = pool;
-    if (n >= 3) for (const [me, mg] of [[300, 100], [240, 80], [200, 60], [170, 45], [140, 35], [110, 30]]) { found = placeGlobal(me, mg); if (found) break; }
-    if (!found) for (const [me, mg] of [[380, 120], [300, 100], [240, 80], [200, 60], [170, 45]]) { for (const wd of [0, 100, 220, 400]) { found = placeAll(me, mg, wd); if (found) break; } if (found) break; }
-    if (found) break;
-  }
-  if (!found && process.env.JS_DEBUG) console.log('SPAWN FALLBACK', r.mapName, n, 'pools', Array.from({ length: n }, (_, i) => SOLO.filter(c => c.x >= 40 + (W - 80) * i / n && c.x <= 40 + (W - 80) * (i + 1) / n).length), 'cand', cand.length, 'solo', SOLO.length);
-  if (!found) {   // last resort: spread the open ground we do have evenly left-to-right, three per squad
-    const pool = (SOLO.length >= 3 * n ? SOLO : cand).slice().sort((p, q) => p.x - q.x), pick = [];
-    if (pool.length >= 3 * n) { for (let i = 0; i < 3 * n; i++) pick.push(pool[Math.min(pool.length - 1, Math.round((i + 0.5) * pool.length / (3 * n) - 0.5))]); found = []; for (let i = 0; i < n; i++) found.push(pick.slice(i * 3, i * 3 + 3)); }
+  for (let att = 0; att < 4; att++) {
+    found = placeSpawns();
+    if (!found) break;
+    const bad = [];
+    for (const g of found) for (const c of g) if (!escapeOk(r, ESC, c.node.i)) bad.push(c);
+    if (!bad.length) break;
+    if (process.env.JS_DEBUG) console.log('spawn exact check rejected', bad.length, r.mapName);
+    for (const c of bad) { const i = cand.indexOf(c); if (i >= 0) cand.splice(i, 1); }
   }
   const order = r.squads.map((_, i) => i).sort(() => Math.random() - 0.5);   // which squad gets which slice
   let sqi = 0;
@@ -339,6 +654,8 @@ function startGame(r) {
   r.state = 'playing'; r.phase = 'resolve'; r.resolveT = 0.5; r.time = 0; r.timers = [];
   r.proj = []; r.sleigh = null; r.sqCur = -1; r.turn = null; r.winner = null; r.wind = 0;
   r.fired = false; r.shotLock = null; r.shotsLeft = 2; r.inp = { l: 0, r: 0 }; r.events = []; r.craters = 0; r.pid = 0; r.tool = {}; r.walkLeft = 0; r.walkMax = 1; r.pickGrace = 0; r.crates = []; r.cid = 0; r.water = WATER; r.turnCount = 0; r.enemyHit = false;
+  // guaranteed supplies inside the lower levels: a reason to take the cave route
+  for (const c of T.crates) r.crates.push({ id: ++r.cid, x: c.x, y: c.y, vy: 0, kind: c.kind, landed: true, fixed: true });
   bcast(r, startMsg(r, r.spans));
 }
 
@@ -348,7 +665,7 @@ function startMsg(r, spans) {
     squads: r.squads.map(q => ({ name: q.name, color: q.color, doctrine: q.doctrine, side: sideOf(q.side), pid: q.pid, elves: q.elves.map(e => ({ id: e.id, name: e.name })) })),
   };
 }
-function roomSpans(r) {   // rejoin used to rescan all 1.44M cells; only redo it when terrain changed
+function roomSpans(r) {   // rejoin used to rescan all 2.88M cells; only redo it when terrain changed
   if (!r.spans || r.spansDirty) { r.spans = spansOf(r.grid); r.spansDirty = false; }
   return r.spans;
 }
@@ -892,11 +1209,11 @@ function pngEncode(w, h, rgb) {
 }
 function mapThumb(style) {
   if (thumbCache[style]) return thumbCache[style];
-  const T = genTerrain(20261125, 0, style), tw = 320, th = 180, sc = W / tw, out = Buffer.alloc(tw * th * 3);
+  const T = genTerrain(20261125, 0, style), tw = 320, th = Math.round(tw * H / W), sc = W / tw, out = Buffer.alloc(tw * th * 3);
   for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) {
     let n = 0; for (let dy = 0; dy < 5; dy++) for (let dx = 0; dx < 5; dx++) n += T.grid[Math.min(H - 1, Math.floor((y * sc) + dy)) * W + Math.min(W - 1, Math.floor((x * sc) + dx))];
     const f = n / 25, wy = y * sc, o = (y * tw + x) * 3;
-    const sky = [12 + wy / 900 * 40, 24 + wy / 900 * 60, 70 + wy / 900 * 90];
+    const sky = [12 + wy / H * 40, 24 + wy / H * 60, 70 + wy / H * 90];
     let c = wy > WATER ? [40, 110, 190] : sky;
     const snowTop = f > 0.5 && (y < 2 || !T.grid[Math.min(H - 1, Math.floor((y - 5) * sc)) * W + Math.min(W - 1, Math.floor(x * sc))]);
     const g = snowTop ? [245, 250, 255] : [118, 82, 54];
@@ -1089,4 +1406,5 @@ setInterval(() => {
 if (require.main === module) {
   server.listen(PORT, () => console.log('Jingle Shells listening on http://localhost:' + PORT));
 }
-module.exports = { server, rooms, _t: { startGame, tickRoom, doFire, handle, stepElf, DOCT, solid, canStand, kill, hurt, snapshot, hostGone, quitRoom, leave, roomSpans, spansOf, bcast } };
+module.exports = { server, rooms, _t: { startGame, tickRoom, doFire, handle, stepElf, DOCT, solid, canStand, kill, hurt, snapshot, hostGone, quitRoom, leave, roomSpans, spansOf, bcast,
+  W, H, WATER, genTerrain, escapeSet, escapeOk, caveExits, cavesOk, MV, CAVE_H, CAVE_DROP } };

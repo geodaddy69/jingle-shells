@@ -20,7 +20,8 @@ button:hover{background:#28356b} #out{font-size:12px;color:#8fe0c0;white-space:p
 <script src="audio.js"></script>
 <script>
 const B = [['kit','KIT-UP'],['rifle','RIFLE'],['pistol','PISTOL'],['shots','PISTOL x3'],['shotgun','SHOTGUN'],
-['mortar','MORTAR'],['grenade','GRENADE'],['boomSmall','BOOM small'],['boomBig','BOOM big'],['crater','CRATER'],
+['mortar','MORTAR'],['bazooka','BAZOOKA FIRE'],['whoosh','ROCKET WHOOSH'],['grenade','GRENADE'],
+['boomSmall','BOOM small'],['boomBig','BOOM big'],['boomHuge','HUGE EXPLOSION'],['crater','CRATER'],
 ['hit','HIT'],['dmg','DMG'],['jump','JUMP'],['punch','PUNCH'],['splash','SPLASH'],['heal','HEAL'],
 ['bells','BELLS'],['tp','TELEPORT'],['turn','TURN'],['drop','DROP'],['ping','PING'],['die','DIE'],
 ['scream','YELL aaah'],['fall','YELL whoaa'],['yipe','YELL yipe'],['oof','YELL oof']];
@@ -37,17 +38,27 @@ document.body.addEventListener('click', e => {
   if (a === 'mode') { A.cycle(); e.target.textContent = 'MODE: ' + ['♪ ON', '♪ SFX ONLY', '♪ MUTED'][A.getMode()]; return; }
   if (a === 'shots') { A.sfx.shot('pistol'); setTimeout(() => A.sfx.shot('pistol'), 140); setTimeout(() => A.sfx.shot('pistol'), 280); return; }
   if (a === 'render') return renderAll();
+  if (a === 'whoosh') { whooshToggle(e.target); return; }
   if (a === 'boomSmall') return A.sfx.boom(38);
   if (a === 'boomBig') return A.sfx.boom(50);
+  if (a === 'boomHuge') return A.sfx.boom(100);
+  if (a === 'bazooka') return A.sfx.shot('bazooka');
   if (a === 'scream' || a === 'fall' || a === 'yipe' || a === 'oof') return A.sfx.yell(a);
   if (A.sfx[a]) return A.sfx[a]();
   return A.sfx.shot(a);
 });
+let whooshH = null;
+function whooshToggle(btn) {
+  if (whooshH) { A.sfx.rocketWhooshStop('audition'); whooshH = null; btn.textContent = 'ROCKET WHOOSH'; return; }
+  whooshH = A.sfx.rocketWhooshStart('audition');
+  btn.textContent = whooshH ? 'ROCKET WHOOSH ■ STOP' : 'ROCKET WHOOSH';
+  if (whooshH) setTimeout(() => { if (whooshH) whooshToggle(btn); }, 4000);   // auto-stop
+}
 function renderAll() {
   const out = document.getElementById('out'); out.textContent = 'rendering…';
-  const names = ['kit','rifle','pistol','shotgun','mortar','grenade','boomSmall','boomBig','crater','hit','dmg','jump','punch','splash','heal','bells','tp','turn','drop','ping','die','yell_scream','yell_fall','yell_yipe','yell_oof'];
+  const names = ['kit','rifle','pistol','shotgun','mortar','bazooka','rocketWhoosh','grenade','boomSmall','boomBig','boomHuge','crater','hit','dmg','jump','punch','splash','heal','bells','tp','turn','drop','ping','die','yell_scream','yell_fall','yell_yipe','yell_oof'];
   let head = 'effect'.padEnd(12) + 'peak'.padStart(7) + 'rms'.padStart(9) + 'tail(s)'.padStart(9) + '\n';
-  Promise.all(names.map(n => A.renderEffect(n, n === 'kit' ? 3 : 2.5))).then(rs => {
+  Promise.all(names.map(n => A.renderEffect(n, n === 'kit' ? 3 : (n === 'boomHuge' || n === 'bazooka' || n === 'rocketWhoosh') ? 5 : 2.5))).then(rs => {
     out.textContent = head + rs.map(r => r.name.padEnd(12) + r.peak.toFixed(3).padStart(7) + r.rms.toFixed(4).padStart(9) + r.tail.toFixed(2).padStart(9)).join('\n');
     window.__render = rs;
   }).catch(e => out.textContent = 'render failed: ' + e.message);
