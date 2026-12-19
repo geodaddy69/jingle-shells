@@ -10,13 +10,12 @@ const ART = window.Art;
 const cv = $('cv'), ctx = cv.getContext('2d');
 const DOCS = {
   tinsel: ['Tinsel Recon', '+25% speed and walking range, high jump, 3 snowball teleports. Tool (T): Tinsel Grapple, hook a ledge and reel yourself up.'],
-  heavy: ['Gingerbread Heavy', '125 HP, 20% less knockback, 10 mortar shells with a bigger blast. Tool (T): Snow Wall, drop a packed-snow wall in front of you. Weapon (B): Bazooka, 3 rockets that loop-the-loop before a huge crater.'],
+  heavy: ['Gingerbread Heavy', '125 HP, 20% less knockback, 10 mortar shells with a bigger blast. Tool (T): Snow Wall, drop a packed-snow wall in front of you. Weapon (B): Bazooka, 3 rockets with a huge crater.'],
   bruiser: ['Sugar-Rush Bruiser', '+30% melee/shotgun damage, double jump. Tool (T): Sugar Dash, barrel forward and send enemies flying.'],
   command: ['North Pole High Command', '3 sleigh airstrikes. With a live Officer each drops 7 bombs in a tight line, plus an aim and velocity bonus.'],
   intel: ['Polar Intelligence', 'Agents in suits and shades. SATELLITE x2 (key 6): red + green lasers drill shafts, no sleigh strike. NEURALIZER x2 (N): send an enemy back to spawn. MINES x3 (T).'],
 };
 const TOOLS = { tinsel: ['grapple', 'Tinsel Grapple'], heavy: ['wall', 'Snow Wall'], bruiser: ['dash', 'Sugar Dash'], intel: ['mine', 'Pressure Mine'] };
-const SAT_HW = 8;   // mirror of the server's SAT.HW: half width of the drilled shaft (16px total)
 const WEAPONS = [
   ['rifle', 'Candy Cane Rifle'], ['pistol', 'Gingerbread Pistol'], ['mortar', 'Fruitcake Mortar'],
   ['shotgun', 'Chestnut Shotgun'], ['uppercut', 'Mistletoe Uppercut'],
@@ -263,15 +262,15 @@ function gcarve(cx, cy, r) {
   }
 }
 const gsolid = (x, y) => { x = Math.floor(x); y = Math.floor(y); return x >= 0 && x < W && y >= 0 && y < H && grid[y * W + x] === 1; };
-// the satellite shaft on the terrain canvas: the union of the server's carve() discs down column x,
+// the satellite shaft on the terrain canvas: the union of the server's carve() discs down a column,
 // so the visible snow matches the grid the client just carved (no floating terrain over a hole)
-function carveShaftCanvas(cx, y1) {
+function carveShaftCanvas(cx, yb, hw) {
   if (!tctx) return;
-  const x0 = Math.round(cx), rows = Math.min(H - 1, y1 + SAT_HW);
+  const x0 = Math.round(cx), rows = Math.min(H - 1, yb + hw);
   for (let y = 0; y <= rows; y++) {
-    let hw = -1;
-    for (let c = 0; c <= y1; c += 4) { const dy = y - c; if (dy < -SAT_HW || dy > SAT_HW) continue; const d = Math.floor(Math.sqrt(SAT_HW * SAT_HW - dy * dy)); if (d > hw) hw = d; }
-    if (hw >= 0) tctx.clearRect(x0 - hw, y, hw * 2 + 1, 1);
+    let w = -1;
+    for (let c = 0; c <= yb; c += 4) { const dy = y - c; if (dy < -hw || dy > hw) continue; const d = Math.floor(Math.sqrt(hw * hw - dy * dy)); if (d > w) w = d; }
+    if (w >= 0) tctx.clearRect(x0 - w, y, w * 2 + 1, 1);
   }
 }
 function startGame(m) {
@@ -452,9 +451,11 @@ function handleEv(v) {
     case 'beam':
       SFX.laser(v.col); shake = Math.max(shake, 4);
       beams.push({ col: v.col, x: v.x, y1: v.y1, t: 0, max: 0.45 });
-      if (v.y1 > 0) {   // the shaft is carved on the server: mirror it exactly here (same capsule, SAT.HW)
-        for (let y = 0; y <= v.y1; y += 4) gcarve(v.x, y, SAT_HW);
-        carveShaftCanvas(v.x, v.y1);
+      // the server sends the exact carve profile: centre shaft + flanks as [[x, yTop, yBot, halfWidth], ...]
+      for (const [cx, yt, yb, hw] of (v.cuts || [])) {
+        if (yb <= 0) continue;
+        for (let y = Math.max(0, yt | 0); y <= yb; y += 4) gcarve(cx, y, hw);
+        carveShaftCanvas(cx, yb, hw);
       }
       break;
     case 'mine': SFX.mineSet(); pow(v.x, v.y - 22, '-1 MINE', '#ffd23f'); break;
@@ -708,13 +709,13 @@ function drawAimAssist(i, r, t) {
   const rd = 70 + Math.round(Math.sin(t * 6) * 2), rx = Math.round(ox + dx * rd), ry = Math.round(oy + dy * rd);
   ctx.fillStyle = '#0c1130'; ctx.fillRect(rx - 8, ry - 2, 16, 4); ctx.fillRect(rx - 2, ry - 8, 4, 16);
   ctx.fillStyle = '#ffd23f'; ctx.fillRect(rx - 7, ry - 1, 5, 2); ctx.fillRect(rx + 2, ry - 1, 5, 2); ctx.fillRect(rx - 1, ry - 7, 2, 5); ctx.fillRect(rx - 1, ry + 2, 2, 5);
-  if (CHARGED[w] && power > 0 && w !== 'grenade' && w !== 'bazooka') {
+  if (CHARGED[w] && power > 0 && w !== 'grenade') {   // bazooka included: its true path IS the mortar arc
     for (let k = 0; k < 20; k++) { const d = 26 + k * 4; if (k / 20 > power) break; ctx.fillStyle = k < 8 ? '#66ff66' : k < 14 ? '#ffd23f' : '#ff5a4a'; ctx.fillRect(Math.round(ox + dx * d) - 1, Math.round(oy + dy * d) - 1, 4, 4); }
     const pr = predictShot(r, power);
     pr.pts.forEach(([px, py], k) => { ctx.fillStyle = 'rgba(255,255,255,' + Math.max(.2, .85 - k / 90).toFixed(2) + ')'; ctx.fillRect(Math.round(px), Math.round(py), 3, 3); });
     const [ex, ey] = pr.end, cy = Math.round(Math.min(ey, curWL)); ctx.fillStyle = '#ff5a4a'; ctx.fillRect(Math.round(ex) - 6, cy - 1, 12, 3); ctx.fillRect(Math.round(ex) - 1, cy - 6, 3, 12);
   }
-  if (w === 'bazooka' && power > 0) text('LOOP-THE-LOOP!', ox + dx * 96, oy + dy * 96 - 18, '#ff9a3a', 10);
+  if (w === 'bazooka' && power > 0) text('BIG ONE!', ox + dx * 96, oy + dy * 96 - 18, '#ff9a3a', 10);
   if (w === 'drones') {
     let dx2 = mouse.x - r.x, dy2 = mouse.y - (r.y - 18); const dl = Math.hypot(dx2, dy2), mx = dl > 650 ? 650 / dl : 1;
     const tx = r.x + dx2 * mx, ty = r.y - 18 + dy2 * mx;

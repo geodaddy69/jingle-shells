@@ -33,9 +33,11 @@ const ELF_R = 24, ELF_C = 16;
 // Suit-and-sunglasses agents for the privates; the Field Officer is a Military Intelligence
 // General in a peaked cap. The General's uniform is coloured by FACTION ('loyal'/'rebel'),
 // while the team colour stays visible on the private's tie/armband and the General's tie.
+// Both are painted on EXACTLY the normal grunt/general skeleton (same legs, ears, head box,
+// 24-row layout) and only the clothing pixels differ, so they stay one art family.
 const INTEL_SIDE = {
-  rebel: { u: '#1f3a2a', uD: '#132318', v: '#cfd6e8', V: '#14172b' },   // dark green + silver
-  loyal: { u: '#f2f4fa', uD: '#c9ced8', v: '#22262f', V: '#14172b' },   // white + black trim
+  rebel: { u: '#2d5a3a', uD: '#234a30', v: '#cfd6e8', V: '#0b0d18' },   // dark green + silver
+  loyal: { u: '#f2f4fa', uD: '#c3c9d6', v: '#22262f', V: '#0b0d18' },   // white + black trim
 };
 // team colour -> the faction it usually belongs to (used only when no side is supplied)
 const SIDE_OF = { red: 'loyal', gold: 'loyal', blue: 'rebel', purple: 'rebel', flash: 'loyal' };
@@ -44,70 +46,64 @@ function paintIntel(role, frame, td, sid) {
   const g = Array.from({ length: ELF_R }, () => Array(ELF_C).fill('.'));
   const px = (r, c, ch) => { if (r >= 0 && r < ELF_R && c >= 0 && c < ELF_C) g[r][c] = ch; };
   const hl = (r, c0, c1, ch) => { for (let c = c0; c <= c1; c++) px(r, c, ch); };
-  // legs: dark trousers, flat black shoes
+  const side = sid === 'rebel' ? 'rebel' : 'loyal';
+  // legs: identical stride geometry to paintElf — black trousers, black shoes
   const A = frame === 1 ? 4 : frame === 2 ? 5 : 5, B = frame === 1 ? 11 : frame === 2 ? 10 : 11;
   const air = frame === 2;
   for (const L of [A, B]) {
-    const last = air ? 20 : 21, br = air ? 21 : 22;
     hl(18, L - 1, L + 1, 'J');
+    const last = air ? 20 : 21, br = air ? 21 : 22;
     for (let r = 19; r <= last; r++) { hl(r, L - 1, L + 1, 'j'); px(r, L - 1, 'J'); }
-    hl(br, L - 2, L + 2, 'k'); hl(br + 1, L - 3, L + 2, 'k');
+    hl(br, L - 2, L + 1, 'k'); hl(br + 1, L - 2, L + 2, 'k');
   }
-  // pointy elf ear (same block as the regular elf), so the agents stay recognisably elves
+  // pointy elf ear — the same block the regular elf uses, so the agents stay recognisably elves
   px(5, 0, 'S'); px(6, 0, 'S'); px(6, 1, 'S'); px(7, 0, 'S'); px(7, 1, 'S'); px(7, 2, 'S');
   hl(8, 0, 3, 'S'); hl(9, 1, 3, 'S'); hl(10, 2, 3, 'S'); px(7, 1, 'q'); px(8, 1, 'q'); px(8, 2, 'q'); px(9, 2, 'q');
-  // head
-  hl(8, 4, 13, 's'); hl(9, 4, 13, 's'); hl(10, 4, 13, 's'); hl(11, 4, 13, 's'); hl(12, 5, 12, 's');
-  px(10, 14, 'S'); px(11, 14, 'S'); px(12, 13, 'S');
+  // head box, same rows/cols as the regular elf
+  hl(8, 4, 13, 's'); hl(11, 4, 13, 's'); hl(12, 5, 12, 's');
+  px(10, 14, 'S'); px(11, 14, 'S');
   if (!role) {
-    // AGENT: very short flat hair, no hat
-    hl(6, 6, 11, 'j'); hl(7, 4, 13, 'j'); px(8, 4, 'j'); px(8, 13, 'j'); px(6, 5, 'J'); px(7, 12, 'J');
-    // wrap-around dark sunglasses + two glints
-    hl(9, 5, 12, 'k'); hl(10, 5, 12, 'k'); px(9, 6, 'W'); px(10, 11, 'W'); px(9, 10, 'K');
-    px(11, 8, 'S'); px(11, 9, 'S');                        // nose
-    hl(12, 9, 11, 'm');                                    // flat deadpan mouth
-    // earpiece: bud on the jaw, coiled wire running down to the collar
-    px(10, 2, 'K'); px(11, 3, 'K'); px(12, 4, 'K');
-    // jacket
-    hl(13, 6, 11, 'j'); hl(14, 4, 13, 'j'); hl(15, 4, 13, 'j'); hl(16, 4, 13, 'j'); hl(17, 4, 13, 'j');
-    for (let r = 14; r <= 17; r++) { px(r, 4, 'J'); px(r, 13, 'J'); }
-    hl(13, 5, 5, 'j'); hl(13, 12, 12, 'j'); px(13, 4, 'J'); px(13, 13, 'J');
-    // white shirt V + team-colour tie down the middle
-    hl(13, 7, 10, 'w'); hl(14, 7, 10, 'w'); hl(15, 7, 7, 'w'); hl(15, 10, 10, 'w');
-    px(13, 8, 'T'); px(13, 9, 'T'); px(14, 8, 'T'); px(14, 9, 'd');
-    px(15, 8, 'T'); px(15, 9, 'd'); px(16, 8, 'T'); px(16, 9, 'd');
-    // team armband + cuff
-    px(15, 12, 'T'); px(16, 12, 'T'); px(14, 5, 'T');
-    px(15, 3, 's'); px(16, 3, 's'); px(15, 14, 's');
-    // belt, buckle
-    hl(17, 4, 13, 'k'); px(17, 8, 'W'); px(17, 9, 'W');
+    // AGENT — short dark hair (3 rows, cap-shaped, ears still out), suit, white shirt, team tie
+    hl(5, 7, 10, 'a'); hl(6, 5, 12, 'a'); hl(7, 3, 13, 'a'); hl(5, 8, 9, 'A'); px(6, 5, 'A');
+    // sunglasses: solid 2-row bar, 8px wide (eyes are 2px), 1px skin gap above and below, one glint
+    hl(9, 5, 12, 'k'); hl(10, 5, 12, 'k'); px(9, 6, 'W');
+    px(11, 9, 'S');                                        // nose
+    hl(12, 10, 11, 'm');                                   // flat deadpan mouth
+    // suit jacket: charcoal #2a2f45 with a darker edge, light shoulder highlights
+    hl(13, 5, 12, 'j'); px(13, 5, 'J'); px(13, 12, 'J');
+    hl(14, 4, 13, 'j'); hl(15, 4, 13, 'j'); hl(16, 4, 13, 'j'); hl(17, 4, 13, 'J');
+    // big white shirt in a lapel V, closed by the jacket at row 16
+    hl(13, 6, 11, 'w'); hl(14, 6, 11, 'w'); hl(15, 7, 10, 'w');
+    // team-colour tie, knot to waist
+    hl(13, 8, 9, 'T'); hl(14, 8, 9, 'T'); hl(15, 8, 9, 'T'); hl(16, 8, 9, 'T');
+    // light shoulder edge + sleeves + team armband
+    px(14, 4, 'l'); px(14, 13, 'l'); px(15, 4, 'J'); px(15, 13, 'J');
+    hl(14, 3, 3, 'j'); hl(15, 3, 3, 'j'); hl(14, 14, 14, 'T'); hl(15, 14, 14, 'T');
   } else {
-    // GENERAL: peaked cap (crown + one black band row + forward peak), shades, tunic, medals
-    hl(1, 7, 11, 'x'); hl(2, 5, 12, 'x'); hl(3, 4, 13, 'x'); hl(4, 4, 13, 'x');
-    hl(1, 6, 6, 'v'); hl(2, 12, 12, 'v'); hl(3, 13, 13, 'v');           // crown piping
-    hl(5, 3, 13, 'V'); hl(6, 4, 15, 'V');                               // black band + peak jutting forward
-    px(4, 10, 'y'); px(4, 11, 'y'); px(5, 10, 'y');                     // cap badge
-    hl(7, 4, 13, 's'); px(7, 13, 'S');
-    hl(9, 5, 12, 'k'); hl(10, 4, 11, 'k'); px(9, 6, 'W'); px(10, 9, 'W');  // shades, tapered
-    px(8, 5, 's'); px(8, 12, 's');
-    px(11, 8, 'S'); px(11, 9, 'S'); px(11, 10, 'S'); hl(11, 11, 12, 'k'); hl(12, 10, 12, 'm');
-    px(10, 3, 'K'); px(11, 4, 'K'); px(12, 5, 'K');                     // earpiece, same as the agents
+    // GENERAL — peaked cap (crown, band, peak), faction uniform, shades, medals, no moustache
+    const band = side === 'rebel' ? 'X' : 'V', badge = side === 'rebel' ? 'W' : 'y';
+    hl(1, 7, 10, 'x'); hl(2, 6, 11, 'x'); hl(3, 5, 12, 'x'); hl(4, 4, 13, 'x');
+    hl(5, 4, 13, band); hl(6, 3, 14, 'V');                 // band + peak jutting forward
+    px(4, 10, badge); px(4, 11, badge); px(5, 10, badge); px(5, 11, badge);
+    hl(7, 4, 13, 's');                                     // forehead
+    hl(9, 5, 12, 'k'); hl(10, 5, 12, 'k'); px(9, 6, 'W');  // same shades bar as the agents
+    px(11, 9, 'S');                                        // nose
+    hl(12, 10, 11, 'm');                                   // mouth, no moustache
     // tunic
-    hl(13, 5, 12, 'x'); for (let r = 14; r <= 16; r++) hl(r, 4, 13, 'x');
-    for (let r = 14; r <= 16; r++) { px(r, 4, 'X'); px(r, 13, 'X'); }
-    px(14, 3, 'x'); px(15, 3, 'x'); px(14, 14, 'x'); px(15, 14, 'x');
+    hl(13, 5, 12, 'x'); hl(13, 5, 'X'); hl(13, 12, 'X');
+    hl(14, 4, 13, 'x'); hl(15, 4, 13, 'x'); hl(16, 4, 13, 'x');
+    hl(14, 4, 'X'); hl(15, 4, 'X'); hl(16, 4, 'X'); hl(14, 13, 'X'); hl(15, 13, 'X'); hl(16, 13, 'X');
+    hl(14, 3, 3, 'x'); hl(15, 3, 3, 'x'); hl(14, 14, 14, 'x'); hl(15, 14, 14, 'x');
     // shoulder boards + pips
-    hl(13, 3, 4, 'v'); px(13, 3, 'y'); hl(13, 13, 14, 'v'); px(13, 14, 'y');
-    // shirt + tie
-    px(13, 8, 'w'); px(13, 9, 'w'); px(13, 7, 'w'); px(13, 10, 'w');
-    px(13, 8, 'T'); px(13, 9, 'T'); px(14, 8, 'T'); px(14, 9, 'V');
-    px(15, 8, 'T'); px(15, 9, 'V'); px(16, 8, 'T'); px(16, 9, 'V');
-    // medal rack
-    px(14, 5, 'M'); px(14, 6, 'y'); px(14, 7, 'u'); px(15, 5, 'y'); px(15, 6, 'W'); px(15, 7, 'y');
-    px(16, 6, 'y');
-    // belt + buckle, hands
+    hl(13, 3, 4, 'v'); hl(13, 13, 14, 'v'); px(13, 3, badge); px(13, 14, badge);
+    // black collar (loyal) around a team-colour tie
+    if (side === 'loyal') { px(13, 6, 'V'); px(13, 7, 'V'); px(13, 10, 'V'); px(13, 11, 'V'); }
+    hl(13, 8, 9, 'T'); hl(14, 8, 9, 'T'); hl(15, 8, 9, 'T');
+    px(16, 9, 'v');                                        // tunic button
+    // medal block (2x2 chest cluster: gold with a silver glint)
+    px(14, 5, 'y'); px(14, 6, 'y'); px(15, 5, 'y'); px(15, 6, 'W');
+    // black belt + buckle
     hl(17, 4, 13, 'V'); px(17, 8, 'y'); px(17, 9, 'y');
-    px(15, 3, 's'); px(16, 3, 's'); px(15, 14, 's');
   }
   return g;
 }
@@ -185,9 +181,11 @@ function elfCanvas(team, role, doc, frame, sc, noHalo, side) {
     for (let r = 0; r < PR - 1; r++) for (let c = 0; c < PC; c++) if (o[r][c] === '.') { let n = false; for (let dr = -1; dr <= 1 && !n; dr++) for (let dc = -1; dc <= 1; dc++) { const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < PR && cc >= 0 && cc < PC && o[rr][cc] === 'o') { n = true; break; } } if (n) ha.push([r, c]); }
     for (const [r, c] of ha) o[r][c] = 'Z';
   }
-  const pal = { o: '#14172b', s: '#f4b98c', S: '#d68e63', e: '#14172b', w: '#f6f8ff', q: '#f08a8a', m: '#8a3a3a', y: '#ffd23f', k: '#222733', b: '#5b351d', B: '#3a2113', t: '#f6f8ff', n: '#a0642c', u: '#8fc6f2', W: '#c9ced8', H: td.main, h: td.light, D: td.dark, c: td.main, C: td.dark, r: td.main, d: td.dark, Z: td.halo,
-    // doctrine gear / intel kit: suit, dark suit shade, metal, faction uniform, trim, team accent
-    j: '#232735', J: '#12141d', K: '#5a6274', x: SID.u, X: SID.uD, v: SID.v, V: SID.V, T: td.main, M: '#8a1630' };
+  const IS = doc === 'intel';
+  const pal = { o: IS ? '#0b0d18' : '#14172b', s: '#f4b98c', S: '#d68e63', e: '#14172b', w: '#f6f8ff', q: '#f08a8a', m: '#8a3a3a', y: '#ffd23f', k: IS ? '#0b0d18' : '#222733', b: '#5b351d', B: '#3a2113', t: '#f6f8ff', n: '#a0642c', u: '#8fc6f2', W: '#c9ced8', H: td.main, h: td.light, D: td.dark, c: td.main, C: td.dark, r: td.main, d: td.dark, Z: td.halo,
+    // doctrine gear / intel kit: charcoal suit (#2a2f45), its shadow, shoulder highlight, hair, metal,
+    // faction uniform, trim, team accent. Suit is lighter than the #0b0d18 outline so it never merges.
+    j: '#2a2f45', J: '#171b2b', l: '#4a5470', a: '#3b2a1d', A: '#6b4f38', K: '#5a6274', x: SID.u, X: SID.uD, v: SID.v, V: SID.V, T: td.main, M: '#8a1630' };
   return (elfCache[key] = make(o.map(r => r.join('')), pal, sc || 2));
 }
 // feet at (x,y), body centre on x. f = facing (1 or -1). side = 'loyal'|'rebel' (intel officer colours)

@@ -1077,26 +1077,37 @@ function hitElf(r, x, y, skipId) {
 }
 
 // ---------- satellite (Polar Intelligence) ----------
-// bottom of the drilled shaft in column x: 0 when the column is open sky (nothing to drill)
-function satShaft(r, x) {
+// one drilled/scorched column: {yt: first surface (-1 = open sky), y1: where the carve ends}
+function satShaft(r, x, depth) {
   x = Math.max(0, Math.min(W - 1, Math.round(x)));
   let yt = -1;
   for (let y = 0; y < H; y++) if (solid(r, x, y)) { yt = y; break; }
-  if (yt < 0) return 0;
-  return Math.max(yt, Math.min(H - 2, yt + SAT.DEPTH, r.water - 12));   // never blast the flooded seabed
+  if (yt < 0) return { yt: -1, y1: 0 };
+  const cap = Math.min(r.water - SAT.WATERMIN, yt + SAT.MAXD);           // never below water-90, never > 130px of solid
+  return { yt, y1: Math.max(yt, Math.min(H - 2, yt + depth, cap)) };
 }
+// a widened beam: one centre shaft + two shallow flank scorches. The exact carve profile is sent to the
+// client as `cuts` = [[x, yTop, yBot, halfWidth], ...] so it mirrors the grid without assuming anything.
 function satBeam(r, col, x) {
   x = Math.max(0, Math.min(W - 1, Math.round(x)));
-  const y1 = satShaft(r, x);
-  if (y1 <= 0) { ev(r, { k: 'beam', col, x, y0: 0, y1: 0 }); return; }   // open column: beam fizzles in the air
-  for (let y = 0; y <= y1; y += 4) carve(r.grid, x, y, SAT.HW);
+  const c = satShaft(r, x, SAT.DEPTH);
+  if (c.y1 <= 0) { ev(r, { k: 'beam', col, x, y0: 0, y1: 0, cuts: [] }); return; }   // open column: beam fizzles in the air
+  const cuts = [[x, 0, c.y1, SAT.HW]];
+  const flanks = [];
+  for (const s of [-1, 1]) {
+    const fx = Math.max(0, Math.min(W - 1, x + s * SAT.FOFF));
+    const f = satShaft(r, fx, SAT.FDEPTH);
+    if (f.y1 > 0) { cuts.push([fx, 0, f.y1, SAT.FHW]); flanks.push({ x: fx, y1: f.y1 }); }
+  }
+  for (const [cx, yt, yb, hw] of cuts) for (let y = yt; y <= yb; y += 4) carve(r.grid, cx, y, hw);
   r.spansDirty = true;                                                   // terrain changed
-  ev(r, { k: 'beam', col, x, y0: 0, y1 });
+  ev(r, { k: 'beam', col, x, y0: 0, y1: c.y1, cuts });
   for (const e of allElves(r)) {
     if (!e.alive) continue;
-    if (Math.abs(e.x - x) <= SAT.HW + 4 && e.y >= 0 && e.y <= y1 + 4) hurt(r, e, SAT.DMG, 0, -SAT.KB);
+    if (Math.abs(e.x - x) <= SAT.HW + 4 && e.y >= 0 && e.y <= c.y1 + 4) hurt(r, e, SAT.DMG, 0, -SAT.KB);
+    else if (e.y >= 0 && flanks.some(f => Math.abs(e.x - f.x) <= SAT.FHW + 4 && e.y <= f.y1 + 4)) hurt(r, e, SAT.FDMG, 0, -SAT.KB);
   }
-  explode(r, x, y1, SAT.CR, SAT.DR, SAT.BDMG, SAT.BKB, 1);
+  explode(r, x, Math.min(c.y1, r.water - SAT.WATERMIN - SAT.CR), SAT.CR, SAT.DR, SAT.BDMG, SAT.BKB, 1);
 }
 
 // ---------- neuralizer (Polar Intelligence) ----------
@@ -1183,24 +1194,30 @@ function stepMines(r) {
   if (r.mines.some(m => m.dead)) r.mines = r.mines.filter(m => !m.dead);
 }
 
-// ---------- bazooka (Heavy only): boost -> full loop -> ballistic dive ----------
+// ---------- bazooka (Heavy only): ballistic arc + a purely visual loop on top ----------
+// The TRUE flight path is exactly the mortar arc for the same aim and power (same launch-speed model,
+// same shell gravity, same wind), so the spin can never move the landing point. The loop is an offset
+// added on top of the arc: a circle of radius LOOP_R entered tangentially at the bottom, traversed once,
+// always on the upper side of the arc, and exactly zero again when the loop phase ends.
 const ROCKET = {
-  V0: 420, VP: 380,        // launch speed = V0 + power*VP (px/s), along the aim
+  V0: 150, VP: 900,        // launch speed = 150 + power*900 px/s, the mortar's model
   BOOST: 0.30,             // no terrain/elf collision in the first 0.30 s: never blows up in your face
-  LOOP_T: 0.80, LOOP_R: 62, LOOP_S: 230,   // one 360-degree loop, r=62px, 0.8 s, centre still drifting forward
-  GRAV: 700, WIND: 18,     // dive after the loop is ballistic (mortar-ish) and wind-affected
+  LOOP_T: 0.80, LOOP_R: 160,
+  GRAV: SHELL_GRAV, WIND: 15,   // the mortar's ballistic constants: bazooka lands where the mortar would
   CR: 110, DR: 88, DMG: 45, KB: 900,       // 2.2x the mortar crater, mortar-like damage/splash
 };
 // ---------- Polar Intelligence kit ----------
-// Satellite: two vertical beams drill columns; each shaft is 16px wide and runs from the top of the
-// map to 240px below the first terrain surface in its column, so it opens roofs and reaches caves.
+// Satellite: two vertical beams drill a tapered shaft: an 8px-half-width centre column 110px below the
+// first surface, plus two 6px-half-width flank scorches at +-20px, 50px deep. Never below water-90.
 const SAT = {
   ARRIVE: 1.0,            // satellite is on screen (client draws from the 'sat' event / snapshot r.sat)
   RED: 1.2, GREEN: 1.7,   // beam fire times after the call, in sim seconds
-  HW: 8,                  // half width of the drilled shaft (16px total)
-  DEPTH: 240,             // shaft depth below the first terrain surface it meets
-  DMG: 32, KB: 260,       // every elf touching the column: 32 damage + a small upward pop
-  CR: 36, DR: 60, BDMG: 15, BKB: 380,   // small blast at the bottom of the shaft
+  HW: 8, DEPTH: 110,      // centre column half width + depth below the first terrain surface
+  FHW: 6, FOFF: 20, FDEPTH: 50,   // flank scorches: +-20px, half width 6, 50px deep
+  DMG: 26, FDMG: 14, KB: 160,     // centre hit / flank hit damage, upward pop
+  CR: 30, DR: 60, BDMG: 12, BKB: 380,   // small blast at the bottom of the shaft
+  WATERMIN: 90,           // never carve below water - 90px (no punching an island's base into open water)
+  MAXD: 130,              // never carve more than 130px of solid in one column
 };
 // Neuralizer: a 600px ray, stopped by terrain and by the first ENEMY elf; the victim is sent back to
 // its recorded spawn (e.sx / e.sy), or to the nearest standing spot within 140px of it.
@@ -1212,43 +1229,47 @@ function rocketBoom(r, p) {
   p.dead = true;
   explode(r, p.x, p.y, ROCKET.CR, ROCKET.DR, ROCKET.DMG, ROCKET.KB, 1);
 }
+// the true flight path: exactly the mortar's arc (same semi-implicit integration as stepProj, so the
+// bazooka lands on the same pixel the equivalent mortar shell would)
+function rocketArcStep(r, p) {
+  p.bvx += r.wind * ROCKET.WIND * DT; p.bvy += ROCKET.GRAV * DT;
+  p.bx += p.bvx * DT; p.by += p.bvy * DT;
+}
+// the loop offset: a circle of radius R entered at its lowest point, moving along the arc tangent;
+// zero at t = 0 and zero again at t = LOOP_T, never below the arc itself
+function rocketLoopOffset(bvx, bvy, lt) {
+  const th = 2 * Math.PI * Math.max(0, Math.min(1, lt / ROCKET.LOOP_T));   // 0 .. 2*PI
+  const vl = Math.hypot(bvx, bvy) || 1, tx = bvx / vl, ty = bvy / vl;      // arc tangent
+  const nx = ty, ny = -tx;                                                 // arc normal ("up")
+  const R = ROCKET.LOOP_R;
+  return { x: R * ((1 - Math.cos(th)) * nx + Math.sin(th) * tx), y: R * ((1 - Math.cos(th)) * ny + Math.sin(th) * ty) };
+}
 function stepRocket(r, p) {
-  if (p.ph === 'boost') {
-    p.x += p.vx * DT; p.y += p.vy * DT;   // straight boost along the aim; no terrain/elf collision
-    p.pt += DT;
-    if (p.pt >= ROCKET.BOOST) {
-      p.ph = 'loop'; p.pt = 0;
-      const ax = Math.cos(p.aim), ay = Math.sin(p.aim);
-      const th0 = Math.atan2(-ax, ay);            // entry tangent matches the aim, so the loop is seamless
-      p.dirx = ax; p.diry = ay; p.th0 = th0;
-      p.cx = p.x - ROCKET.LOOP_R * Math.cos(th0); p.cy = p.y - ROCKET.LOOP_R * Math.sin(th0);
+  if (p.bx === undefined) {   // first tick: the arc starts at the muzzle with the launch velocity
+    p.bx = p.x; p.by = p.y; p.bvx = p.vx; p.bvy = p.vy; p.t = 0; p.ph = 'boost'; p.pt = 0;
+  }
+  const px = p.x, py = p.y;
+  p.t += DT;
+  rocketArcStep(r, p);
+  let nx = p.bx, ny = p.by;
+  const lt = p.t - ROCKET.BOOST;
+  p.ph = lt < 0 ? 'boost' : (lt < ROCKET.LOOP_T ? 'loop' : 'dive');
+  p.pt = p.ph === 'boost' ? p.t : p.ph === 'loop' ? lt : p.t - ROCKET.BOOST - ROCKET.LOOP_T;
+  if (p.ph === 'loop') { const o = rocketLoopOffset(p.bvx, p.bvy, lt); nx += o.x; ny += o.y; }   // visual offset
+  const dx = nx - px, dy = ny - py, n = Math.max(1, Math.ceil(Math.hypot(dx, dy) / 3));
+  if (p.ph !== 'boost') {
+    for (let i = 0; i < n; i++) {
+      p.x = px + (dx * (i + 1)) / n; p.y = py + (dy * (i + 1)) / n;
+      if (p.y > r.water && !solid(r, p.x, p.y)) { ev(r, { k: 'splash', x: p.x, y: r.water }); p.dead = true; return; }
+      if (p.x < 0 || p.x > W || p.y > H) {   // edges: detonate in-world instead of escaping / throwing
+        p.x = Math.max(0, Math.min(W, p.x)); p.y = Math.max(0, Math.min(H - 1, p.y));
+        rocketBoom(r, p); return;
+      }
+      if (solid(r, p.x, p.y) || hitElf(r, p.x, p.y, p.owner)) { rocketBoom(r, p); return; }
     }
-    return;
   }
-  if (p.ph === 'loop') {
-    p.pt += DT;
-    const w = 2 * Math.PI / ROCKET.LOOP_T, th = p.th0 + w * p.pt;
-    const cx = p.cx + p.dirx * ROCKET.LOOP_S * p.pt, cy = p.cy + p.diry * ROCKET.LOOP_S * p.pt;
-    p.x = cx + Math.cos(th) * ROCKET.LOOP_R; p.y = cy + Math.sin(th) * ROCKET.LOOP_R;
-    p.vx = p.dirx * ROCKET.LOOP_S - Math.sin(th) * ROCKET.LOOP_R * w;
-    p.vy = p.diry * ROCKET.LOOP_S + Math.cos(th) * ROCKET.LOOP_R * w;
-    if (p.y > r.water && !solid(r, p.x, p.y)) { ev(r, { k: 'splash', x: p.x, y: r.water }); p.dead = true; }
-    if (p.pt >= ROCKET.LOOP_T) { p.ph = 'dive'; p.pt = 0; }
-    return;
-  }
-  // dive: gravity + wind, normal collision
-  p.vx += r.wind * ROCKET.WIND * DT; p.vy += ROCKET.GRAV * DT;
-  const dist = Math.hypot(p.vx, p.vy) * DT, n = Math.max(1, Math.ceil(dist / 3));
-  const sx = (p.vx * DT) / n, sy = (p.vy * DT) / n;
-  for (let i = 0; i < n; i++) {
-    p.x += sx; p.y += sy;
-    if (p.y > r.water && !solid(r, p.x, p.y)) { ev(r, { k: 'splash', x: p.x, y: r.water }); p.dead = true; return; }
-    if (p.x < 0 || p.x > W || p.y > H) {   // edges: detonate in-world instead of escaping / throwing
-      p.x = Math.max(0, Math.min(W, p.x)); p.y = Math.max(0, Math.min(H - 1, p.y));
-      rocketBoom(r, p); return;
-    }
-    if (solid(r, p.x, p.y) || hitElf(r, p.x, p.y, p.owner)) { rocketBoom(r, p); return; }
-  }
+  p.x = nx; p.y = ny;
+  p.vx = dx / DT; p.vy = dy / DT;   // heading for the client = the real (loop-drawn) velocity direction
 }
 
 function spawnBullet(r, kind, x, y, ang, speed, o) {  r.proj.push(Object.assign({ id: ++r.pid, k: kind, x, y, vx: Math.cos(ang) * speed, vy: Math.sin(ang) * speed, age: 0, dist: 0, maxDist: 2400, owner: -1, dmg: 10, kb: 100, cr: 6, mult: 1 }, o));
